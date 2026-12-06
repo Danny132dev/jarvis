@@ -29,6 +29,16 @@ import { VIA_PROXY } from '../config'
 import { hasAccessKey, setAccessKey } from '../lib/access'
 import { useSynced, watchSync, type SyncState } from '../lib/sync'
 import { sanitisePanelHtml } from '../ui/sanitise'
+import {
+  readAttachment,
+  formatBytes,
+  MAX_FILES,
+  MAX_TOTAL_BYTES,
+  type Attachment,
+  type AttachmentInfo,
+} from '../lib/attachments'
+import { probeCapabilities } from '../lib/capabilities'
+import { VoiceOverlay } from './VoiceOverlay'
 import './dashboard.css'
 
 /**
@@ -56,6 +66,8 @@ type ChatMsg = {
   ms?: number
   model?: string
   error?: boolean
+  files?: AttachmentInfo[]
+  voice?: boolean
 }
 
 type Task = { id: string; text: string; done: boolean }
@@ -127,12 +139,20 @@ export default function Dashboard() {
   const [streamChars, setStreamChars] = useState(0)
   const [listening, setListening] = useState(false)
   const [sync, setSync] = useState<SyncState>('local')
+  const [files, setFiles] = useState<Attachment[]>([])
+  const [fileError, setFileError] = useState('')
+  const [dragging, setDragging] = useState(false)
+  const [voiceOpen, setVoiceOpen] = useState(false)
 
   const historyRef = useRef<Msg[]>([])
   const introduced = useRef(false)
   const speakerRef = useRef<Speaker | null>(null)
   const chatEnd = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
+  /** Which send() is current, so a superseded one doesn't reset the UI. */
+  const turnRef = useRef(0)
+  const answeringRef = useRef(false)
 
   const log = useCallback((kind: Activity['kind'], text: string) => {
     setActivity((a) => [...a.slice(-59), { id: uid(), at: Date.now(), kind, text }])
@@ -195,12 +215,28 @@ export default function Dashboard() {
   // ---- asking ------------------------------------------------------------
 
   const send = useCallback(
-    async (raw: string) => {
+    async (raw: string, opts: { files?: Attachment[]; voice?: boolean } = {}) => {
       const text = raw.trim()
-      if (!text) return
-      if (busy) cancel()
+      const attached = opts.files ?? []
+      if (!text && attached.length === 0) return
+      if (answeringRef.current) {
+        cancel()
+        speakerRef.current?.cancel()
+      }
+      const myTurn = ++turnRef.current
+      answeringRef.current = true
 
-      const userMsg: ChatMsg = { id: uid(), role: 'user', text, tools: [], at: Date.now() }
+      const userMsg: ChatMsg = {
+        id: uid(),
+        role: 'user',
+        text,
+        tools: [],
+        at: Date.now(),
+        ...(attached.length
+          ? { files: attached.map(({ name, type, size, thumb }) => ({ name, type, size, thumb })) }
+          : {}),
+        ...(opts.voice ? { voice: true } : {}),
+      }
       const reply: ChatMsg = {
         id: uid(),
         role: 'jarvis',
@@ -210,27 +246,50 @@ export default function Dashboard() {
         model: currentModel(),
       }
       setMessages((m) => [...m.slice(-199), userMsg, reply])
-      setInput('')
+      if (!opts.voice) {
+        setInput('')
+        setFiles([])
+        setFileError('')
+      }
       setBusy(true)
       setStreamChars(0)
       setPhase('thinking')
-      log('in', text.length > 80 ? text.slice(0, 80) + '…' : text)
+      log(
+        'in',
+        (opts.voice ? '🎙 ' : '') +
+          (text.length > 80 ? text.slice(0, 80) + '…' : text) +
+          (attached.length ? ` (+${attached.length} file${attached.length > 1 ? 's' : ''})` : ''),
+      )
       log('think', `Thinking on ${modelInfo(currentModel())?.name ?? currentModel()}…`)
 
       // The persona is written for a voice, so tell it once per session that
       // this is a typed conversation and who it is talking to.
-      let prompt = text
+      const clock = new Date().toLocaleString([], {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      })
+      let prompt = `[Local time for the user: ${clock}.]\n${text}`
+      if (opts.voice) {
+        prompt =
+          `[Said out loud in voice mode: your answer will be spoken, so reply in one to three short ` +
+          `natural sentences, with no lists, markdown, links or symbols, unless asked for more.]\n${prompt}`
+      }
       if (!introduced.current) {
         const who = profile.name ? `The user's name is ${profile.name}. ` : ''
         const addr = profile.address ? `Address them as "${profile.address}". ` : ''
         prompt =
           `[Context, not part of the question: this message is typed on the user's personal dashboard, ` +
           `so your reply is read on screen${speakReplies ? ' and also spoken' : ''}. ${who}${addr}` +
-          `Short paragraphs are fine here.]\n\n${text}`
+          `Short paragraphs are fine here.]\n\n${prompt}`
         introduced.current = true
       }
 
-      const speaker = speakReplies ? createSpeaker() : null
+      const speaker = speakReplies || opts.voice ? createSpeaker() : null
       speakerRef.current = speaker
       let raf = 0
       if (speaker) {
@@ -243,9 +302,11 @@ export default function Dashboard() {
 
       const started = performance.now()
       let firstText = true
+      const stale = () => turnRef.current !== myTurn
       try {
         const result = await ask(prompt, historyRef.current, {
           onText: (delta) => {
+            if (stale()) return
             if (firstText) {
               firstText = false
               setPhase('speaking')
@@ -258,6 +319,7 @@ export default function Dashboard() {
             )
           },
           onTool: (name) => {
+            if (stale()) return
             setPhase('tooling')
             firstText = true
             log('tool', name)
@@ -265,7 +327,7 @@ export default function Dashboard() {
               m.map((x) => (x.id === reply.id ? { ...x, tools: [...x.tools, name] } : x)),
             )
           },
-        })
+        }, attached)
         const ms = Math.round(performance.now() - started)
         const turn: Msg[] = [
           { role: 'user', content: prompt },
@@ -278,7 +340,7 @@ export default function Dashboard() {
           ),
         )
         log('out', `Done in ${(ms / 1000).toFixed(1)}s${result.tools.length ? ` · ${result.tools.length} tool(s)` : ''}`)
-        await speaker?.end()
+        if (!stale()) await speaker?.end()
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         setMessages((m) =>
@@ -288,13 +350,16 @@ export default function Dashboard() {
         if (VIA_PROXY && !hasAccessKey()) setNeedsKey(true)
       } finally {
         cancelAnimationFrame(raf)
-        setLevel(0)
-        speakerRef.current = null
-        setBusy(false)
-        setPhase('dormant')
+        if (!stale()) {
+          answeringRef.current = false
+          setLevel(0)
+          speakerRef.current = null
+          setBusy(false)
+          setPhase(voiceRef.current ? 'listening' : 'dormant')
+        }
       }
     },
-    [busy, profile, speakReplies, setMessages, setPhase, setLevel, log],
+    [profile, speakReplies, setMessages, setPhase, setLevel, log],
   )
 
   const stop = () => {
@@ -302,6 +367,76 @@ export default function Dashboard() {
     speakerRef.current?.cancel()
     log('sys', 'Stopped.')
   }
+
+  // ---- attachments -------------------------------------------------------
+
+  const addFiles = async (list: FileList | File[] | null) => {
+    if (!list) return
+    const picked = Array.from(list)
+    if (!picked.length) return
+    setFileError('')
+    const out: Attachment[] = []
+    for (const f of picked) {
+      try {
+        out.push(await readAttachment(f))
+      } catch (err) {
+        setFileError(err instanceof Error ? err.message : String(err))
+      }
+    }
+    setFiles((prev) => {
+      const next = [...prev, ...out].slice(0, MAX_FILES)
+      const total = next.reduce((a, f) => a + f.size, 0)
+      if (total > MAX_TOTAL_BYTES) {
+        setFileError(`That's ${formatBytes(total)} in all; the limit per message is ${formatBytes(MAX_TOTAL_BYTES)}.`)
+        return prev
+      }
+      if (prev.length + out.length > MAX_FILES) setFileError(`Up to ${MAX_FILES} files per message.`)
+      return next
+    })
+    inputRef.current?.focus()
+  }
+
+  const submit = () => void send(input, { files })
+
+  // ---- voice mode --------------------------------------------------------
+
+  const voiceRef = useRef(false)
+  voiceRef.current = voiceOpen
+  const sendRef = useRef(send)
+  sendRef.current = send
+
+  useEffect(() => {
+    // Ask the bridge which speech engines it has now, so opening voice mode
+    // doesn't have to wait for it (iPhones only allow the mic straight from a tap).
+    void probeCapabilities().catch(() => {})
+  }, [])
+
+  const openVoice = () => {
+    // Said from inside the tap, which is what lets a phone play his voice at all.
+    const hello = createSpeaker()
+    hello.push(`At your service${profile.address ? `, ${profile.address}` : ''}.`)
+    void hello.end()
+    setVoiceOpen(true)
+    log('sys', 'Voice mode on.')
+  }
+
+  const closeVoice = useCallback(() => {
+    setVoiceOpen(false)
+    if (answeringRef.current) {
+      cancel()
+      speakerRef.current?.cancel()
+    }
+    setPhase('dormant')
+    log('sys', 'Voice mode off.')
+  }, [setPhase, log])
+
+  const bargeIn = useCallback(() => {
+    if (!answeringRef.current) return
+    speakerRef.current?.cancel()
+    cancel()
+    setPhase('listening')
+    log('sys', 'Interrupted.')
+  }, [setPhase, log])
 
   // ---- voice input (push to talk) ---------------------------------------
 
@@ -439,8 +574,11 @@ export default function Dashboard() {
               </div>
             )}
           </div>
-          <a className="db-btn" href="/">
-            Voice mode
+          <button className="db-btn db-voice-btn" onClick={openVoice} title="Hands-free conversation">
+            🎙 Talk
+          </button>
+          <a className="db-btn" href="/" title="The full-screen voice HUD with “Hey Jarvis”">
+            HUD
           </a>
           <button className="db-btn" onClick={() => setSettingsOpen(true)} aria-label="Settings">
             ⚙
@@ -500,7 +638,23 @@ export default function Dashboard() {
         </section>
 
         {/* ------------------------------------------------------- the chat */}
-        <section className="db-card db-chat">
+        <section
+          className={`db-card db-chat${dragging ? ' is-drop' : ''}`}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return
+            e.preventDefault()
+            setDragging(true)
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node)) return
+            setDragging(false)
+          }}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDragging(false)
+            void addFiles(e.dataTransfer.files)
+          }}
+        >
           <h2>
             JARVIS
             <label className="db-toggle">
@@ -524,7 +678,10 @@ export default function Dashboard() {
           <div className="db-messages">
             {messages.length === 0 && (
               <div className="db-welcome">
-                <p>At your service{who ? `, ${who}` : ''}. Type below, or tap the mic.</p>
+                <p>
+                  At your service{who ? `, ${who}` : ''}. Type below, attach files or photos with 📎, or
+                  tap <strong>🎙 Talk</strong> to just talk.
+                </p>
                 <div className="db-chips">
                   {QUICK.map((q) => (
                     <button key={q} onClick={() => void send(q)}>
@@ -548,10 +705,24 @@ export default function Dashboard() {
                       ))}
                     </div>
                   )}
+                  {m.files && m.files.length > 0 && (
+                    <div className="db-files">
+                      {m.files.map((f, i) =>
+                        f.thumb ? (
+                          <img key={i} src={f.thumb} alt={f.name} title={f.name} />
+                        ) : (
+                          <span key={i} title={f.name}>
+                            📄 {f.name} <small>{formatBytes(f.size)}</small>
+                          </span>
+                        ),
+                      )}
+                    </div>
+                  )}
                   <div className="db-text">
                     {m.text || (m.role === 'jarvis' ? <span className="db-dots">thinking</span> : '')}
                   </div>
                   <div className="db-meta">
+                    {m.voice && '🎙 '}
                     {fmtTime(m.at)}
                     {m.model && ` · ${modelInfo(m.model)?.name ?? m.model}`}
                     {m.ms && ` · ${(m.ms / 1000).toFixed(1)}s`}
@@ -561,23 +732,70 @@ export default function Dashboard() {
             )}
             <div ref={chatEnd} />
           </div>
+          {(files.length > 0 || fileError) && (
+            <div className="db-attach">
+              {files.map((f, i) => (
+                <span key={i} className="db-chip">
+                  {f.thumb ? <img src={f.thumb} alt="" /> : '📄'}
+                  <span className="db-chip-name">{f.name}</span>
+                  <small>{formatBytes(f.size)}</small>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${f.name}`}
+                    onClick={() => setFiles((all) => all.filter((_, j) => j !== i))}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              {fileError && <span className="db-attach-err">{fileError}</span>}
+            </div>
+          )}
           <form
             className="db-input"
             onSubmit={(e) => {
               e.preventDefault()
-              void send(input)
+              submit()
             }}
           >
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                void addFiles(e.target.files)
+                e.target.value = ''
+              }}
+            />
+            <button
+              type="button"
+              className="db-mic"
+              onClick={() => fileInput.current?.click()}
+              aria-label="Attach files or photos"
+              title="Attach files or photos (or paste / drop them here)"
+            >
+              📎
+            </button>
             <textarea
               ref={inputRef}
               value={input}
               rows={1}
-              placeholder={listening ? 'Listening…' : 'Ask JARVIS anything…'}
+              placeholder={
+                listening ? 'Listening…' : files.length ? 'Add a message, or just send…' : 'Ask JARVIS anything…'
+              }
               onChange={(e) => setInput(e.target.value)}
+              onPaste={(e) => {
+                const pasted = Array.from(e.clipboardData.files)
+                if (pasted.length) {
+                  e.preventDefault()
+                  void addFiles(pasted)
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault()
-                  void send(input)
+                  submit()
                 }
               }}
             />
@@ -597,7 +815,7 @@ export default function Dashboard() {
                 Stop
               </button>
             ) : (
-              <button type="submit" className="db-send" disabled={!input.trim()}>
+              <button type="submit" className="db-send" disabled={!input.trim() && files.length === 0}>
                 Send
               </button>
             )}
@@ -630,6 +848,25 @@ export default function Dashboard() {
           </section>
 
           <section className="db-card">
+            <h2>Connectors</h2>
+            <div className="db-servers">
+              {servers.length === 0 ? (
+                <span className="db-empty">
+                  {usingBridge ? 'None reported yet: they appear after your first question.' : 'Needs the PC bridge.'}
+                </span>
+              ) : (
+                servers.map((s) => <span key={s}>{s}</span>)
+              )}
+            </div>
+            <p className="db-help">
+              JARVIS uses the connectors on your Claude account (Gmail, Calendar, Drive and the rest) and the MCP
+              servers set up in Claude Code on the host. Add more at claude.ai → Settings → Connectors; they show
+              up here on the next question. They can read; sending, editing or deleting needs write access (
+              <code>npm run autostart -- --writes</code>).
+            </p>
+          </section>
+
+          <section className="db-card">
             <h2>Systems</h2>
             <dl className="db-sys">
               <dt>Brain</dt>
@@ -650,13 +887,6 @@ export default function Dashboard() {
                     : 'This browser only'}
               </dd>
             </dl>
-            <div className="db-servers">
-              {servers.length === 0 ? (
-                <span className="db-empty">No tool servers reported.</span>
-              ) : (
-                servers.map((s) => <span key={s}>{s}</span>)
-              )}
-            </div>
           </section>
 
           {panels.length > 0 && (
@@ -678,6 +908,16 @@ export default function Dashboard() {
         </div>
       </main>
 
+      {voiceOpen && (
+        <VoiceOverlay
+          onClose={closeVoice}
+          onUtterance={(t) => void sendRef.current(t, { voice: true })}
+          onBargeIn={bargeIn}
+          isAnswering={() => answeringRef.current}
+          lastReply={[...messages].reverse().find((m) => m.role === 'jarvis')?.text ?? ''}
+          name={profile.address || profile.name}
+        />
+      )}
       {settingsOpen && (
         <Settings
           profile={profile}

@@ -87,8 +87,24 @@ Click **INITIALISE**, allow the microphone when asked, and say **"Hey Jarvis"**.
 Open **http://localhost:5173/dashboard** (the voice HUD stays at `/`). It is
 your desk view of JARVIS:
 
+- **🎙 Talk** (top bar): hands-free voice mode. Tap it once and just talk:
+  the microphone stays open, JARVIS answers out loud, and you can talk over
+  him to cut him off, like a phone call. No wake word, nothing to hold down.
+  *Mute* and *End* are at the bottom. Every spoken turn also appears in the
+  chat. On a phone this needs the Tailscale `https://` link (browsers only
+  allow the mic on secure pages).
 - **JARVIS chat**: type, or tap the mic, and he answers on screen. Tick
   *Speak replies* to hear him too. Quick-action chips get you started.
+- **Files and photos**: tap 📎, paste, or drag them onto the chat (up to 10
+  files, 30 MB per message). He sees photos and PDFs directly and reads text
+  files; every file is also saved on the host in
+  `~/.jarvis/workspace/uploads`, so he can open other kinds with his tools.
+  Phone photos are shrunk to 1600px before they're sent.
+- **Connectors**: lists what JARVIS can reach: the connectors on your Claude
+  account (Gmail, Calendar, Drive and so on, added at claude.ai → Settings →
+  Connectors) and the MCP servers set up in Claude Code on the host. They can
+  read; sending, editing or deleting needs write access (see *Enabling
+  actions*).
 - **Neural core**: the live brain. The reactor, the Input → Model → Tools →
   Output pipeline and the activity feed all light up as JARVIS listens,
   thinks, calls tools and answers. Below it: reply count, average response
@@ -96,7 +112,7 @@ your desk view of JARVIS:
 - **Model picker** (top bar): Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 and
   more, with what each costs. The switch is live.
 - **Tasks** (with *Ask JARVIS to prioritise*), **Notes**, **Systems** (which
-  brain, model and tool servers are connected) and **Displays** (panels JARVIS
+  brain and model, and where your data is stored) and **Displays** (panels JARVIS
   puts up).
 - **Settings** (⚙): your name and how JARVIS addresses you, plus the voice:
   pick the system voice and fine-tune pace and pitch, with *Test voice*.
@@ -268,8 +284,8 @@ A few things you can say:
 > **Note on account connectors.** Servers you added through your **claude.ai
 > account** (mail, drive, calendar and other account connectors) are not in `~/.claude.json`,
 > but the CLI fetches them on its own and they join the session from the second
-> turn. The bridge keeps them out by default; set `JARVIS_ACCOUNT_CONNECTORS=1`
-> to let them in, and `JARVIS_MCP_SERVERS` to choose which `~/.claude.json`
+> turn. `npm start` (and autostart) lets them in; set `JARVIS_ACCOUNT_CONNECTORS=0`
+> to keep them out, and `JARVIS_MCP_SERVERS` to choose which `~/.claude.json`
 > servers JARVIS gets.
 
 ### JARVIS controls the interface
@@ -342,7 +358,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `JARVIS_EFFORT` | `medium` | Reasoning effort |
 | `JARVIS_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |
 | `JARVIS_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |
-| `JARVIS_ACCOUNT_CONNECTORS` | off | `1` lets your claude.ai account's connectors join the session |
+| `JARVIS_ACCOUNT_CONNECTORS` | on with `npm start`, off when the bridge runs alone | `1` lets your claude.ai account's connectors join the session; `0` keeps them out |
 | `JARVIS_DISABLE` | none | Comma-separated capabilities to leave out: `browser`, `camera`, `interface` |
 | `JARVIS_ALLOWED_ORIGINS` | local dev | Extra WebSocket origins to accept |
 | `JARVIS_ALLOW_NO_ORIGIN` | off | Accept connections with no `Origin` header |

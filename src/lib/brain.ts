@@ -1,4 +1,5 @@
 import { BACKEND } from '../config'
+import { directContent, type Attachment } from './attachments'
 import * as direct from './anthropic'
 import * as bridge from './bridge'
 import type { AskHandlers, Msg } from './anthropic'
@@ -29,10 +30,13 @@ export async function ask(
   prompt: string,
   history: Msg[],
   handlers: AskHandlers,
+  attachments: Attachment[] = [],
 ): Promise<{ text: string; tools: string[] }> {
-  return usingBridge
-    ? bridge.ask(prompt, handlers)
-    : direct.ask([...history, { role: 'user', content: prompt }], handlers)
+  if (usingBridge) return bridge.ask(prompt, handlers, attachments)
+  const content = attachments.length
+    ? (directContent(prompt, attachments) as Msg['content'])
+    : prompt
+  return direct.ask([...history, { role: 'user', content }], handlers)
 }
 
 export async function warm(): Promise<void> {

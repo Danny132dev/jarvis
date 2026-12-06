@@ -143,6 +143,9 @@ process.on('SIGTERM', () => shutdown(0))
  */
 const port = process.env.PORT
 const bridgeEnv = writes ? { JARVIS_ALLOW_WRITES: '1' } : {}
+// Your claude.ai connectors (mail, calendar, drive and the rest) join the
+// session too. JARVIS_ACCOUNT_CONNECTORS=0 keeps them out.
+bridgeEnv.JARVIS_ACCOUNT_CONNECTORS = process.env.JARVIS_ACCOUNT_CONNECTORS ?? '1'
 const faceEnv = {}
 let key = ''
 if (remote) {

@@ -355,6 +355,66 @@ const WORKSPACE = resolvePath(
 )
 mkdirSync(WORKSPACE, { recursive: true })
 
+/**
+ * Files and photos sent from the dashboard chat.
+ *
+ * Every file is saved under workspace/uploads, where JARVIS's file tools are
+ * allowed to read, so it can open anything the model can't take in directly.
+ * Images and PDFs also go to the model inline, so a photo is seen at once
+ * rather than after a tool call. Text files under 200 KB go inline as text.
+ */
+const UPLOADS = join(WORKSPACE, 'uploads')
+const UPLOAD_MAX = 25 * 1024 * 1024
+const INLINE_IMAGE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+const TEXTISH = /^text\/|json|xml|csv|javascript|typescript|yaml|markdown|x-sh|x-python/
+
+function uploadName(name) {
+  const clean = String(name)
+    .replace(/[^\p{L}\p{N} ._()+-]/gu, '_')
+    .replace(/^\.+/, '')
+    .slice(-120)
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
+  return `${stamp}-${clean || 'file'}`
+}
+
+async function buildContent(text, attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return text
+  const { writeFile: write } = await import('node:fs/promises')
+  mkdirSync(UPLOADS, { recursive: true })
+  const blocks = []
+  const saved = []
+  for (const a of attachments.slice(0, 10)) {
+    if (!a || typeof a.data !== 'string' || typeof a.name !== 'string') continue
+    const type = String(a.type || 'application/octet-stream').toLowerCase()
+    const buf = Buffer.from(a.data, 'base64')
+    if (buf.length === 0 || buf.length > UPLOAD_MAX) continue
+    const path = join(UPLOADS, uploadName(a.name))
+    try {
+      await write(path, buf)
+      saved.push(path)
+    } catch (err) {
+      console.warn(`[jarvis] could not save upload ${a.name}: ${err.message}`)
+    }
+    if (INLINE_IMAGE.has(type) && buf.length <= 5 * 1024 * 1024) {
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: type, data: a.data } })
+    } else if (type === 'application/pdf' && buf.length <= 24 * 1024 * 1024) {
+      blocks.push({
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: a.data },
+        title: String(a.name).slice(0, 200),
+      })
+    } else if (TEXTISH.test(type) && buf.length <= 200_000) {
+      blocks.push({ type: 'text', text: `<file name="${String(a.name).slice(0, 200)}">\n${buf.toString('utf8')}\n</file>` })
+    }
+  }
+  console.log(`[jarvis] ${saved.length} upload(s) saved to ${UPLOADS}`)
+  const note = saved.length
+    ? `[The user attached ${saved.length} file(s). Saved copies, which you can open with Read: ${saved.join(', ')}]\n\n`
+    : ''
+  blocks.push({ type: 'text', text: note + (text.trim() || 'Have a look at what I attached.') })
+  return blocks
+}
+
 const TOOL_ROOTS = fileRoots({
   workspace: WORKSPACE,
   extra: (process.env.JARVIS_FILE_ROOTS ?? '')
@@ -1740,9 +1800,14 @@ wss.on('connection', (socket, req) => {
        * Waiting costs nothing when nothing is interrupting — the chain is an
        * already-resolved promise — and removes the cross-talk when there is.
        */
-      const text = msg.text
       const id = typeof msg.id === 'string' ? msg.id : null
-      void settling.then(() => {
+      // Files are written before the question is queued, so the paths the
+      // message names exist by the time the agent reads it.
+      const content = buildContent(msg.text, msg.attachments).catch((err) => {
+        console.warn('[jarvis] attachments dropped:', err)
+        return msg.text
+      })
+      void Promise.all([settling, content]).then(([, text]) => {
         answering = id
         if (deliver) {
           const resolve = deliver
