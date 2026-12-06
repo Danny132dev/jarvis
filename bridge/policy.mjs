@@ -158,6 +158,8 @@ export function decideTool(name, allowWrites = false) {
     // (JARVIS_VAULT_WRITES, and JARVIS_ALLOW_WRITES or JARVIS_GITHUB_WRITES
     // for GitHub), so whatever reaches here is already allowed.
     if (server === 'jarvis_vault' || server === 'jarvis_github') return true
+    // Asking another model a question changes nothing in the world.
+    if (server === 'jarvis_models') return true
 
     const tool = mcpToolOf(name)
     if (EFFECTFUL_VERB.test(tool) && !VETO_EXEMPT.has(`${server}__${tool}`)) {

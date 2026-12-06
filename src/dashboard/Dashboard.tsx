@@ -26,6 +26,7 @@ type Status = {
   servers: string[]
   vault: { enabled: boolean; ready?: boolean; repo?: string | null; notes?: number; writes?: boolean; lastSync?: string | null; syncError?: string | null }
   github: { enabled: boolean; writes: boolean }
+  models?: { enabled: boolean; anthropic: boolean; openrouter: boolean }
   speech: { tts: boolean }
 }
 
@@ -207,6 +208,7 @@ export function Dashboard() {
           {status && <Pill on label={status.model.replace(/^claude-/, '').toUpperCase()} />}
           {status && <Pill on={status.vault.enabled && !status.vault.syncError} warn={Boolean(status.vault.syncError)} label="BRAIN" />}
           {status && <Pill on={status.github.enabled} label="GITHUB" />}
+          {status && <Pill on={Boolean(status.models?.enabled)} label="ALL MODELS" />}
         </div>
         <div className="top-right">
           <Clock />
@@ -627,6 +629,7 @@ function System({ status, servers, cost, link }: { status: Status | null; server
     ['Brain', status.vault.enabled ? `${status.vault.notes ?? 0} notes${status.vault.writes ? '' : ' (read-only)'}` : 'not connected'],
     ['Last sync', status.vault.lastSync ? new Date(status.vault.lastSync).toLocaleString() : '—'],
     ['GitHub', status.github.enabled ? (status.github.writes ? 'connected · can post' : 'connected · read-only') : 'not connected'],
+    ['Other models', status.models?.enabled ? [status.models.anthropic && 'Claude', status.models.openrouter && 'OpenRouter (all)'].filter(Boolean).join(' + ') : 'off'],
     ['Voice', status.speech.tts ? 'ElevenLabs' : 'browser'],
     ['Session cost', `$${cost.toFixed(4)}`],
   ]

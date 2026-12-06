@@ -35,6 +35,12 @@ and reach the same JARVIS with the same memory.
   PRs, issues, files and commits. Opening issues and commenting are available
   when writes are on.
 - **Claude Fable 5.2** is the default model (`JARVIS_MODEL` to change it).
+- **Every other AI model.** With `OPENROUTER_API_KEY` set, JARVIS can put a
+  question to any model on openrouter.ai: GPT, Gemini, Grok, Llama, DeepSeek,
+  Mistral, Qwen and hundreds more. Claude models (Fable 5.2, Opus 5.5,
+  Sonnet 5.5, Haiku 5.5) are included, or are called directly with
+  `JARVIS_ANTHROPIC_API_KEY`. Say *"ask GPT what it thinks"* or *"compare
+  Fable and Gemini on this"*, and the answer comes back to the chat.
 - **Sign-in.** On the internet the whole app sits behind a passphrase and a
   signed, HttpOnly session cookie. The bridge refuses to listen on a public
   address without one.
@@ -339,6 +345,8 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `JARVIS_DAILY_FOLDER` | `Daily` | Folder for daily notes |
 | `GITHUB_TOKEN` | none | Enables the GitHub tools and vault sync |
 | `JARVIS_GITHUB_WRITES` | off | `1` lets JARVIS open issues and comment |
+| `OPENROUTER_API_KEY` | none | Lets JARVIS ask any model on openrouter.ai |
+| `JARVIS_ANTHROPIC_API_KEY` | none | Calls Claude models directly for `ask_model` (kept separate from `ANTHROPIC_API_KEY`, which would move JARVIS's own brain onto that key) |
 | `JARVIS_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |
 | `JARVIS_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |
 | `JARVIS_ACCOUNT_CONNECTORS` | off | `1` lets your claude.ai account's connectors join the session |

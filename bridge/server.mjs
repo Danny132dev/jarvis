@@ -24,6 +24,7 @@ import { visionServer } from './vision.mjs'
 import { createVault, vaultConfig, vaultServer } from './vault.mjs'
 import { createGithub, githubConfig, githubServer } from './github.mjs'
 import { createAuth } from './auth.mjs'
+import { createModels, modelsServer } from './models.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
@@ -328,6 +329,8 @@ const decideTool = (name) => decidePolicy(name, ALLOW_WRITES)
 const vault = createVault(vaultConfig())
 void vault.init()
 const github = createGithub(githubConfig(process.env, ALLOW_WRITES))
+/** Every other AI model, for second opinions and comparisons. */
+const models = createModels()
 
 /** The memory note, read fresh for every new conversation. */
 function memoryNote() {
@@ -611,6 +614,12 @@ ${vault.cfg.writes ? `- When they tell you something durable — a preference, a
 - The \`github_*\` tools reach the user's GitHub account: notifications, pull
   requests waiting on them, issues, repositories, files and commits.
   ${github.cfg.writes ? 'Before opening an issue or commenting, say in one sentence what you will post.' : 'They are read-only here.'}
+`)
+  }
+  if (models.enabled) {
+    parts.push(`Other AI models:
+- You run on ${MODEL}. \`ask_model\` sends a prompt to any other model${models.cfg.openrouterKey ? ' — Claude, GPT, Gemini, Grok, Llama, DeepSeek and hundreds more' : ' in the Claude family'} — and \`list_models\` shows what is available.
+- Use it when the user names a model, wants a second opinion, or asks you to compare. Report what the other model said and, briefly, where you agree or differ.
 `)
   }
   const memory = memoryNote().trim()
@@ -920,6 +929,7 @@ async function handleApi(req, res, cors, url) {
         servers: Object.keys(MCP_SERVERS),
         vault: vault.status(),
         github: { enabled: github.enabled, writes: Boolean(github.cfg?.writes) },
+        models: models.status(),
         speech: { tts: Boolean(elevenKey()) },
       })
     }
@@ -1375,6 +1385,9 @@ console.log(
 console.log(
   `[jarvis] github ${github.enabled ? (github.cfg.writes ? 'connected (can post)' : 'connected (read-only)') : 'not configured — set GITHUB_TOKEN'}`,
 )
+console.log(
+  `[jarvis] other models ${models.enabled ? [models.cfg.anthropicKey && 'Claude (API key)', models.cfg.openrouterKey && 'OpenRouter'].filter(Boolean).join(' + ') : 'off — set OPENROUTER_API_KEY and/or JARVIS_ANTHROPIC_API_KEY'}`,
+)
 if (existsSync(DIST)) console.log('[jarvis] serving the built dashboard at / and the HUD at /hud')
 console.log(
   `[jarvis] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
@@ -1599,6 +1612,7 @@ wss.on('connection', (socket, req) => {
         // The brain and GitHub, when configured.
         ...(vault.enabled ? { jarvis_vault: vaultServer(vault) } : {}),
         ...(github.enabled ? { jarvis_github: githubServer(github) } : {}),
+        ...(models.enabled ? { jarvis_models: modelsServer(models) } : {}),
         // The interface controls, on the same socket. A separate key because
         // MCP tool names are `mcp__<key>__<tool>` and one key can only carry
         // one server; the underscore in it is why decideTool and announceTool

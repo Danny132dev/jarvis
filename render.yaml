@@ -29,5 +29,8 @@ services:
       # The GitHub repo your Obsidian vault syncs to, e.g. yourname/obsidian-vault
       - key: JARVIS_VAULT_REPO
         sync: false
+      # Optional: lets JARVIS ask any other AI model (openrouter.ai key).
+      - key: OPENROUTER_API_KEY
+        sync: false
       - key: JARVIS_MODEL
         value: claude-fable-5-2
