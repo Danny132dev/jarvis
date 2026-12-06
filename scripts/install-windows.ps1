@@ -137,6 +137,23 @@ if (-not (Test-Path $keyPath)) {
   Ok 'ElevenLabs voice is set up.'
 }
 
+# --------------------------------------------------- your files, in OneDrive
+
+# JARVIS runs on this PC and keeps everything on its drive. If OneDrive is set
+# up, that place is OneDrive\JARVIS, so your chat, notes and the files you give
+# him also show up on your Mac and phone through the OneDrive app.
+if ($env:OneDrive -and (Test-Path $env:OneDrive)) {
+  $cloud = Join-Path $env:OneDrive 'JARVIS'
+  foreach ($pair in @(@('JARVIS_DATA_DIR', (Join-Path $cloud 'data')), @('JARVIS_WORKSPACE', (Join-Path $cloud 'files')))) {
+    New-Item -ItemType Directory -Force -Path $pair[1] | Out-Null
+    [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'User')
+    Set-Item -Path "env:$($pair[0])" -Value $pair[1]
+  }
+  Ok "JARVIS's files live in $cloud (synced by OneDrive to your Mac and phone)."
+} else {
+  Ok "JARVIS's files live on this PC in $env:USERPROFILE\.jarvis."
+}
+
 # -------------------------------------------------------- start with Windows
 
 Say 'Making JARVIS start whenever you sign in to Windows, and starting it now...'
