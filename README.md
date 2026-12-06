@@ -45,6 +45,14 @@ and reach the same JARVIS with the same memory.
   signed, HttpOnly session cookie. The bridge refuses to listen on a public
   address without one.
 
+**On a Mac, one line installs everything** (Homebrew, Node, Claude Code,
+JARVIS, the brain connection and a *Start JARVIS* launcher on the Desktop).
+Paste it into Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Danny132dev/jarvis/claude/gallant-hypatia-e4goxj/scripts/install-mac.sh | bash
+```
+
 Locally: `npm start`, then open <http://localhost:5173/dashboard.html> (the HUD
 stays at <http://localhost:5173>). Or `npm run serve` to build once and have the
 bridge serve both at <http://localhost:8787> (dashboard) and `/hud`.
