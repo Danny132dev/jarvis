@@ -49,7 +49,8 @@ irm https://raw.githubusercontent.com/danny132dev/jarvis/claude/cool-gauss-solpk
 ```
 
 It installs Node.js, Git, Claude Code and Tailscale, downloads JARVIS, signs
-you in to Claude, makes JARVIS start whenever you sign in to Windows, connects
+you in to Claude, offers to set up his lifelike voice (paste a free ElevenLabs
+key and he designs an original refined British voice for himself on first start), makes JARVIS start whenever you sign in to Windows, connects
 Tailscale, and opens the dashboard. Then put Tailscale on your phone (same
 account), click **📱 Phone** in the dashboard and scan the QR code.
 
@@ -367,6 +368,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `JARVIS_MODEL` | `claude-opus-5-5` | Default model (the dashboard can switch it live) |
 | `JARVIS_MODELS` | none | Extra model ids, comma-separated, to allow in the picker's switch |
 | `JARVIS_ACCESS_KEY` | none | Remote-mode access key; `npm run start:remote` generates one for you |
+| `JARVIS_VOICE_ID` | designed on first start | Any ElevenLabs voice id. Without one, JARVIS designs an original British voice with your key and keeps it in `.jarvis/voice-id` |
 | `JARVIS_DATA_DIR` | `~/.jarvis/data` | Where the host stores your dashboard data |
 | `JARVIS_EFFORT` | `medium` | Reasoning effort |
 | `JARVIS_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |

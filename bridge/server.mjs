@@ -625,8 +625,20 @@ const SYSTEM_PROMPT = [
  * machine — no reason to make you paste it into a second .env file. The browser
  * never sees it: it POSTs text to /tts here and gets audio back.
  */
+const JARVIS_DIR = join(process.cwd(), '.jarvis')
+const readSecret = (name) => {
+  try {
+    return readFileSync(join(JARVIS_DIR, name), 'utf8').trim() || null
+  } catch {
+    return null
+  }
+}
+
 function elevenKey() {
   if (process.env.ELEVENLABS_API_KEY) return process.env.ELEVENLABS_API_KEY
+  // Saved by the Windows installer (scripts/install-windows.ps1).
+  const saved = readSecret('elevenlabs-key')
+  if (saved) return saved
   try {
     const cfg = JSON.parse(
       readFileSync(join(homedir(), '.claude.json'), 'utf8'),
@@ -637,7 +649,61 @@ function elevenKey() {
   }
 }
 
-const VOICE_ID = process.env.JARVIS_VOICE_ID ?? 'JBFqnCBsd6RMkjVDRZzb'
+/**
+ * His voice.
+ *
+ * JARVIS_VOICE_ID picks any ElevenLabs voice. Otherwise, the first time the
+ * bridge starts with a key, it designs an original one from a description
+ * (ElevenLabs Voice Design) and saves its id in .jarvis/voice-id, so it is the
+ * same voice every day after. If that fails, George, a stock British voice.
+ */
+const STOCK_VOICE = 'JBFqnCBsd6RMkjVDRZzb'
+const VOICE_DESCRIPTION =
+  'A refined, calm British man in his mid-thirties with a crisp received pronunciation accent. ' +
+  'Smooth, warm baritone, precise diction and a measured, unhurried pace, with a subtle dry wit. ' +
+  'He sounds like an impeccable, quietly confident personal assistant. Clean studio recording.'
+const VOICE_SAMPLE =
+  'Good evening, sir. All systems are running normally, your calendar is clear until ten tomorrow, ' +
+  'and I have taken the liberty of moving the report to the top of your list. Will there be anything else?'
+let VOICE_ID = process.env.JARVIS_VOICE_ID ?? readSecret('voice-id') ?? STOCK_VOICE
+
+async function designVoice() {
+  const key = elevenKey()
+  if (!key || process.env.JARVIS_VOICE_ID || readSecret('voice-id')) return
+  try {
+    console.log('[jarvis] designing his voice with ElevenLabs (first run only)…')
+    const head = { 'xi-api-key': key, 'content-type': 'application/json' }
+    const preview = await fetch('https://api.elevenlabs.io/v1/text-to-voice/design', {
+      method: 'POST',
+      headers: head,
+      body: JSON.stringify({ voice_description: VOICE_DESCRIPTION, text: VOICE_SAMPLE }),
+    })
+    if (!preview.ok) throw new Error(`design ${preview.status}: ${(await preview.text()).slice(0, 200)}`)
+    const { previews } = await preview.json()
+    const generated = previews?.[0]?.generated_voice_id
+    if (!generated) throw new Error('no preview came back')
+    const made = await fetch('https://api.elevenlabs.io/v1/text-to-voice', {
+      method: 'POST',
+      headers: head,
+      body: JSON.stringify({
+        voice_name: 'JARVIS',
+        voice_description: VOICE_DESCRIPTION,
+        generated_voice_id: generated,
+      }),
+    })
+    if (!made.ok) throw new Error(`save ${made.status}: ${(await made.text()).slice(0, 200)}`)
+    const { voice_id } = await made.json()
+    if (!voice_id) throw new Error('no voice id came back')
+    mkdirSync(JARVIS_DIR, { recursive: true })
+    const { writeFile: write } = await import('node:fs/promises')
+    await write(join(JARVIS_DIR, 'voice-id'), voice_id + '\n', { mode: 0o600 })
+    VOICE_ID = voice_id
+    console.log(`[jarvis] his voice is ready (${voice_id}); saved to .jarvis/voice-id`)
+  } catch (err) {
+    console.warn(`[jarvis] could not design a voice, using the stock British voice: ${err.message}`)
+  }
+}
+void designVoice()
 
 /**
  * Where /file is permitted to read from, and how big a read may get.
@@ -1330,7 +1396,7 @@ if (!LOOPBACK) {
   )
 }
 console.log(
-  `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
+  `[jarvis] speech ${elevenKey() ? 'via ElevenLabs' : 'using browser fallback voice'}`,
 )
 console.log(`[jarvis] model ${MODEL} · effort ${EFFORT} · switchable to ${MODEL_CHOICES.length} models`)
 if (ACCESS_KEY) console.log('[jarvis] remote access ON — proxied requests need the access key')

@@ -114,6 +114,29 @@ if (-not (Claude-SignedIn $claude)) {
 }
 Ok 'Signed in to Claude.'
 
+# ---------------------------------------------------------------- his voice
+
+$keyPath = Join-Path $Dir '.jarvis\elevenlabs-key'
+if (-not (Test-Path $keyPath)) {
+  Say 'His voice (optional, recommended): a lifelike British voice from ElevenLabs.'
+  Write-Host '    1. Sign up free at https://elevenlabs.io (a browser tab is opening).'
+  Write-Host '    2. Click your profile (bottom left) -> API Keys -> Create API key, and copy it.'
+  Write-Host '    3. Paste it below. It stays on this PC. Press Enter on its own to skip.'
+  Start-Process 'https://elevenlabs.io/app/settings/api-keys'
+  $secure = Read-Host '    ElevenLabs API key' -AsSecureString
+  $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+  if ($plain -and $plain.Trim()) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dir '.jarvis') | Out-Null
+    Set-Content -Path $keyPath -Value $plain.Trim() -NoNewline -Encoding ASCII
+    Ok 'Saved. JARVIS designs his voice the first time he starts (about 20 seconds).'
+  } else {
+    Note 'Skipped. He uses this PC''s British voice; run this installer again any time to add the key.'
+  }
+} else {
+  Ok 'ElevenLabs voice is set up.'
+}
+
 # -------------------------------------------------------- start with Windows
 
 Say 'Making JARVIS start whenever you sign in to Windows, and starting it now...'
