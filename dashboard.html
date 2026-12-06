@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#01060c" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <!--
+      The dashboard renders model-written text as React elements (never as raw
+      HTML) and display panels through the same sanitiser as the HUD, so the
+      policy here can stay close to 'self'. In development the bridge is a
+      different origin (localhost:8787); in a deployment it is this page's own.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="
+        default-src 'self';
+        base-uri 'self';
+        object-src 'none';
+        frame-src https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com 'self' http://localhost:8787 http://127.0.0.1:8787;
+        img-src 'self' data: blob: http://localhost:8787 http://127.0.0.1:8787 https://avatars.githubusercontent.com;
+        script-src 'self' 'unsafe-inline';
+        style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+        font-src 'self' data: https://fonts.gstatic.com;
+        connect-src 'self' ws: wss: http://localhost:8787 http://127.0.0.1:8787;
+        media-src 'self' data: blob: http://localhost:8787 http://127.0.0.1:8787;
+      "
+    />
+    <title>J.A.R.V.I.S. — Dashboard</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/dashboard/main.tsx"></script>
+  </body>
+</html>

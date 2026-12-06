@@ -153,6 +153,14 @@ export function decideTool(name, allowWrites = false) {
     // indicator the user can see for as long as it is live.
     if (server === 'jarvis_eyes') return true
 
+    // The vault and GitHub gate themselves the same way the browser does:
+    // their writing tools are only built when the deployment permits them
+    // (JARVIS_VAULT_WRITES, and JARVIS_ALLOW_WRITES or JARVIS_GITHUB_WRITES
+    // for GitHub), so whatever reaches here is already allowed.
+    if (server === 'jarvis_vault' || server === 'jarvis_github') return true
+    // Asking another model a question changes nothing in the world.
+    if (server === 'jarvis_models') return true
+
     const tool = mcpToolOf(name)
     if (EFFECTFUL_VERB.test(tool) && !VETO_EXEMPT.has(`${server}__${tool}`)) {
       return allowWrites

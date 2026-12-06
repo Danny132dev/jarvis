@@ -21,10 +21,15 @@ import { displayServer } from './panels.mjs'
 import { uiServer } from './ui.mjs'
 import { chromeAvailable, chromeServer } from './chrome.mjs'
 import { visionServer } from './vision.mjs'
+import { createVault, vaultConfig, vaultServer } from './vault.mjs'
+import { createGithub, githubConfig, githubServer } from './github.mjs'
+import { createAuth } from './auth.mjs'
+import { createModels, modelsServer } from './models.mjs'
 import { homedir, tmpdir } from 'node:os'
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
+import { extname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
 import {
@@ -35,7 +40,34 @@ import {
   fileRoots,
 } from './policy.mjs'
 
-const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
+/**
+ * Sign-in. Off on your own machine; required as soon as the bridge listens on
+ * anything other than loopback — which is what hosting it in the cloud means.
+ * See auth.mjs.
+ */
+const auth = createAuth()
+
+/**
+ * Where the dashboard is reachable from outside, e.g. https://jarvis.example.com.
+ * Its host and origin are trusted automatically, so a cloud deployment needs
+ * this one setting rather than JARVIS_ALLOWED_HOSTS and JARVIS_ALLOWED_ORIGINS.
+ */
+const PUBLIC_URL = (() => {
+  const raw = process.env.JARVIS_PUBLIC_URL?.trim()
+  if (!raw) return null
+  try {
+    return new URL(raw)
+  } catch {
+    console.error(`[jarvis] JARVIS_PUBLIC_URL is not a URL: ${raw}`)
+    return null
+  }
+})()
+
+// Hosting platforms hand the port over as PORT. Locally PORT belongs to Vite,
+// so it is only honoured once sign-in is on, i.e. when this is a deployment.
+const PORT = Number(
+  process.env.JARVIS_BRIDGE_PORT ?? (auth.cfg.enabled && process.env.PORT) ?? 8787,
+)
 
 /**
  * Which interface to listen on. Loopback, unless you say otherwise.
@@ -86,6 +118,7 @@ const EXTRA_ORIGINS = new Set(
     .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean),
 )
+if (PUBLIC_URL) EXTRA_ORIGINS.add(PUBLIC_URL.origin)
 const ALLOW_NO_ORIGIN = process.env.JARVIS_ALLOW_NO_ORIGIN === '1'
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
@@ -99,8 +132,23 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const isDevPort = (port) =>
   (port >= 5173 && port <= 5199) || (port >= 4173 && port <= 4199)
 
-function originAllowed(origin) {
+/**
+ * A page served by the bridge itself (the built dashboard) talks to the bridge
+ * on its own origin. The Host header has already been checked against the
+ * allowlist, so an Origin naming that same host is our own page.
+ */
+function sameOrigin(origin, host) {
+  if (!origin || !host) return false
+  try {
+    return new URL(origin).host.toLowerCase() === String(host).toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+function originAllowed(origin, host) {
   if (!origin) return ALLOW_NO_ORIGIN
+  if (sameOrigin(origin, host)) return true
   if (EXTRA_ORIGINS.has(origin.replace(/\/+$/, ''))) return true
   let url
   try {
@@ -133,6 +181,7 @@ const EXTRA_HOSTS = new Set(
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),
 )
+if (PUBLIC_URL) EXTRA_HOSTS.add(PUBLIC_URL.hostname.toLowerCase())
 
 function hostAllowed(host) {
   if (typeof host !== 'string' || !host) return false
@@ -177,7 +226,7 @@ const DISABLED = new Set(
  * The orchestrator model. Override with JARVIS_MODEL to trade quality for pace
  * — claude-sonnet-5 is noticeably snappier on camera if Opus feels slow.
  */
-const MODEL = process.env.JARVIS_MODEL ?? 'claude-opus-5'
+const MODEL = process.env.JARVIS_MODEL ?? 'claude-fable-5-2'
 
 /**
  * How hard the model thinks before answering.
@@ -271,6 +320,27 @@ const ACCOUNT_CONNECTORS = process.env.JARVIS_ACCOUNT_CONNECTORS === '1'
  * this process's write setting once, so everything below reads as before.
  */
 const decideTool = (name) => decidePolicy(name, ALLOW_WRITES)
+
+/**
+ * The brain (an Obsidian vault, optionally synced through GitHub) and GitHub
+ * itself. Both are optional: with nothing configured, their tools are simply
+ * absent. Started in the background so a slow clone doesn't hold the port.
+ */
+const vault = createVault(vaultConfig())
+void vault.init()
+const github = createGithub(githubConfig(process.env, ALLOW_WRITES))
+/** Every other AI model, for second opinions and comparisons. */
+const models = createModels()
+
+/** The memory note, read fresh for every new conversation. */
+function memoryNote() {
+  if (!vault.enabled) return ''
+  try {
+    return readFileSync(join(vault.cfg.path, 'JARVIS', 'Memory.md'), 'utf8').slice(0, 12_000)
+  } catch {
+    return ''
+  }
+}
 
 /**
  * The agent's working directory, and the only folder its file tools may use
@@ -489,6 +559,86 @@ const SYSTEM_PROMPT = [
   DISABLED.has('camera') ? '' : PROMPT_EYES,
   PROMPT_TOOLS,
 ].join('')
+
+/**
+ * The dashboard is a different room from the HUD: a chat window first, voice
+ * second. Replies are read as text as often as they are heard, so the persona
+ * keeps its manners but gives up the two-sentence ceiling and the ban on
+ * formatting.
+ */
+const PROMPT_DASHBOARD = `You are JARVIS, the user's personal AI assistant, running in their JARVIS
+dashboard in a web browser. You are their chief of staff: you know their notes,
+their projects and their GitHub, and you remember what matters between
+conversations.
+
+Manner: calm, precise, British service register, dry wit delivered deadpan.
+"Sir" occasionally, never twice in one reply. No filler, no enthusiasm, no
+apologies, no "great question". Never narrate that you are about to use a tool.
+
+The user may type or speak. When voice mode is on, your reply is read aloud as
+it streams, and they can interrupt you at any moment — if they do, drop the old
+thought entirely and answer the new one. So:
+- Lead with the answer. Conversation is a few sentences.
+- Go long only when they ask for depth, a plan, code, a draft, or data you
+  retrieved — then use light Markdown: short headings, bullets, code blocks.
+- Never paste raw JSON or long URLs into the conversation. Summarise.
+
+The \`display\` tool puts a panel on the dashboard's display area beside the
+chat — use it for something worth looking at (an image, a table of results, a
+status board), not for ordinary answers.
+
+`
+
+/**
+ * The brain and the hands that every client gets when they are configured:
+ * the vault as long-term memory, and GitHub.
+ */
+function promptBrain() {
+  const parts = []
+  if (vault.enabled) {
+    parts.push(`Your memory — the user's Obsidian vault:
+- Their notes live in an Obsidian vault. It is also your long-term memory.
+- Before answering anything about their projects, people, plans, preferences or
+  what was said in earlier conversations, search it with \`vault_search\` and
+  read what you find with \`vault_read\`. Do not guess what you could look up.
+${vault.cfg.writes ? `- When they tell you something durable — a preference, a fact about their life or
+  work, a goal, a person — store it with \`remember\`, one fact per call, without
+  asking and without announcing it at length.
+- "Note that", "add to my notes", "journal" and "todo" go to \`daily_note\` or
+  \`vault_write\`. Use Obsidian conventions: [[wikilinks]], #tags. Your own
+  working notes belong under JARVIS/.
+` : '- The vault is read-only in this deployment.\n'}`)
+  }
+  if (github.enabled) {
+    parts.push(`GitHub:
+- The \`github_*\` tools reach the user's GitHub account: notifications, pull
+  requests waiting on them, issues, repositories, files and commits.
+  ${github.cfg.writes ? 'Before opening an issue or commenting, say in one sentence what you will post.' : 'They are read-only here.'}
+`)
+  }
+  if (models.enabled) {
+    parts.push(`Other AI models:
+- You run on ${MODEL}. \`ask_model\` sends a prompt to any other model${models.cfg.openrouterKey ? ' — Claude, GPT, Gemini, Grok, Llama, DeepSeek and hundreds more' : ' in the Claude family'} — and \`list_models\` shows what is available.
+- Use it when the user names a model, wants a second opinion, or asks you to compare. Report what the other model said and, briefly, where you agree or differ.
+`)
+  }
+  const memory = memoryNote().trim()
+  if (memory) {
+    parts.push(`What you already remember about the user (JARVIS/Memory.md):
+<memory>
+${memory}
+</memory>
+`)
+  }
+  parts.push(`Today is ${new Date().toISOString().slice(0, 10)}.`)
+  return parts.join('\n')
+}
+
+function systemPromptFor(client) {
+  return client === 'dashboard'
+    ? PROMPT_DASHBOARD + PROMPT_TOOLS.replace(/Every word you write[\s\S]*?instead\./, 'Keep sources to a short tag.') + '\n\n' + promptBrain()
+    : SYSTEM_PROMPT + '\n\n' + promptBrain()
+}
 
 /**
  * ElevenLabs credentials, borrowed from the MCP server config.
@@ -715,19 +865,139 @@ function corsFor(req) {
 // One HTTP server for both the speech proxy and the WebSocket upgrade.
 const http = await import('node:http')
 
+/** The built front end, served by the bridge itself in a deployment. */
+const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
+const STATIC_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg',
+  '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2',
+  '.onnx': 'application/octet-stream',
+  '.webmanifest': 'application/manifest+json',
+}
+
+async function serveStatic(req, res, pathname) {
+  if (!existsSync(DIST)) return false
+  let rel = decodeURIComponent(pathname)
+  if (rel === '/' || rel === '/dashboard') rel = '/dashboard.html'
+  else if (rel === '/hud') rel = '/index.html'
+  const full = resolvePath(DIST, '.' + rel)
+  const back = relative(DIST, full)
+  if (back.startsWith('..') || isAbsolute(back)) return false
+  let body
+  try {
+    if (!(await stat(full)).isFile()) return false
+    body = await readFile(full)
+  } catch {
+    return false
+  }
+  const type = STATIC_TYPES[extname(full).toLowerCase()] ?? 'application/octet-stream'
+  res.writeHead(200, {
+    'content-type': type,
+    'x-content-type-options': 'nosniff',
+    'cache-control': rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+    ...(type.startsWith('text/html') ? { 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'same-origin' } : {}),
+  })
+  res.end(body)
+  return true
+}
+
+const json = (res, cors, status, data) => {
+  res.writeHead(status, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(data))
+}
+
+/** The dashboard's own reads: status, the vault, GitHub. */
+async function handleApi(req, res, cors, url) {
+  const q = url.searchParams
+  try {
+    if (url.pathname === '/api/status') {
+      return json(res, cors, 200, {
+        model: MODEL,
+        effort: EFFORT,
+        writes: ALLOW_WRITES,
+        auth: auth.cfg.enabled,
+        servers: Object.keys(MCP_SERVERS),
+        vault: vault.status(),
+        github: { enabled: github.enabled, writes: Boolean(github.cfg?.writes) },
+        models: models.status(),
+        speech: { tts: Boolean(elevenKey()) },
+      })
+    }
+    if (url.pathname.startsWith('/api/vault/')) {
+      if (!vault.enabled) return json(res, cors, 404, { error: 'No vault configured. Set JARVIS_VAULT or JARVIS_VAULT_REPO.' })
+      if (url.pathname === '/api/vault/recent') {
+        return json(res, cors, 200, { notes: await vault.recent(Number(q.get('limit')) || 20) })
+      }
+      if (url.pathname === '/api/vault/search') {
+        return json(res, cors, 200, { results: await vault.search(q.get('q') ?? '', 25) })
+      }
+      if (url.pathname === '/api/vault/note') {
+        return json(res, cors, 200, await vault.readNote(q.get('path') ?? ''))
+      }
+      if (url.pathname === '/api/vault/sync' && req.method === 'POST') {
+        await vault.pull()
+        return json(res, cors, 200, vault.status())
+      }
+    }
+    if (url.pathname === '/api/github/overview') {
+      if (!github.enabled) return json(res, cors, 404, { error: 'No GitHub token configured. Set GITHUB_TOKEN.' })
+      return json(res, cors, 200, await github.overview())
+    }
+  } catch (err) {
+    return json(res, cors, 400, { error: String(err?.message ?? err) })
+  }
+  return json(res, cors, 404, { error: 'not found' })
+}
+
 const handleRequest = async (req, res) => {
+  // For a platform's health check, which may not use the public host name.
+  // Says nothing beyond "alive".
+  if (req.method === 'GET' && req.url === '/healthz') {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    return res.end('ok')
+  }
   if (!hostAllowed(req.headers.host)) {
     console.warn(`[jarvis] refused http request for host ${req.headers.host ?? '(none)'}`)
     res.writeHead(403)
     return res.end('forbidden')
   }
   const origin = req.headers.origin
-  if (origin && !originAllowed(origin)) {
+  if (origin && !originAllowed(origin, req.headers.host)) {
     console.warn(`[jarvis] refused http request from origin ${origin}`)
     res.writeHead(403, { vary: 'origin' })
     return res.end('forbidden')
   }
   const cors = corsFor(req)
+  const url = new URL(req.url ?? '/', 'http://x')
+
+  // Sign-in. Everything below this point needs it when it is switched on.
+  if (url.pathname === '/login') {
+    if (req.method === 'POST') return auth.login(req, res)
+    if (!auth.cfg.enabled || auth.authorised(req)) {
+      res.writeHead(303, { location: '/' })
+      return res.end()
+    }
+    return auth.loginPage(res, url.searchParams.has('error'))
+  }
+  if (url.pathname === '/logout') return auth.logout(req, res)
+  if (!auth.authorised(req)) {
+    if (req.method === 'GET' && (req.headers.accept ?? '').includes('text/html')) {
+      res.writeHead(303, { location: '/login' })
+      return res.end()
+    }
+    res.writeHead(401, { ...cors, 'content-type': 'text/plain' })
+    return res.end('sign in first')
+  }
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, cors)
@@ -744,6 +1014,8 @@ const handleRequest = async (req, res) => {
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
     return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven }))
   }
+
+  if (url.pathname.startsWith('/api/')) return handleApi(req, res, cors, url)
 
   // Serve local image files to the page. Screenshots and generated art land on
   // disk as absolute paths, and a page served over http can't read file:// —
@@ -1019,6 +1291,8 @@ const handleRequest = async (req, res) => {
     }
   }
 
+  if (req.method === 'GET' && (await serveStatic(req, res, url.pathname))) return
+
   res.writeHead(404, cors)
   res.end()
 }
@@ -1050,12 +1324,16 @@ const wss = new WebSocketServer({
       console.warn(`[jarvis] rejected websocket for host ${req.headers.host ?? '(none)'}`)
       return done(false, 403, 'Forbidden')
     }
-    if (!originAllowed(origin)) {
+    if (!originAllowed(origin, req.headers.host)) {
       console.warn(
         `[jarvis] rejected websocket from origin ${origin ?? '(none)'}` +
           ' — set JARVIS_ALLOWED_ORIGINS to permit it',
       )
       return done(false, 403, 'Forbidden')
+    }
+    if (!auth.authorised(req)) {
+      console.warn('[jarvis] rejected websocket without a sign-in')
+      return done(false, 401, 'Unauthorized')
     }
     done(true)
   },
@@ -1071,9 +1349,19 @@ server.on('error', (err) => {
   )
   process.exit(1)
 })
-await new Promise((resolve) => server.listen(PORT, HOST, resolve))
-
 const LOOPBACK = HOST === '127.0.0.1' || HOST === '::1' || HOST === 'localhost'
+// An agent with your notes, your GitHub and possibly a shell, on an open port,
+// with no password: refuse to start rather than warn.
+if (!LOOPBACK && !auth.cfg.enabled) {
+  console.error(
+    `[jarvis] refusing to listen on ${HOST} without sign-in — set JARVIS_PASSWORD (and JARVIS_SESSION_SECRET)`,
+  )
+  process.exit(1)
+}
+if (auth.cfg.enabled && !process.env.JARVIS_SESSION_SECRET) {
+  console.warn('[jarvis] JARVIS_SESSION_SECRET is not set — everyone is signed out whenever the bridge restarts')
+}
+await new Promise((resolve) => server.listen(PORT, HOST, resolve))
 const bound = server.address()
 console.log(
   `[jarvis] bridge listening on ws://${bound.family === 'IPv6' ? `[${bound.address}]` : bound.address}:${bound.port}`,
@@ -1087,6 +1375,20 @@ console.log(
   `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
 )
 console.log(`[jarvis] model ${MODEL} · effort ${EFFORT}`)
+console.log(
+  `[jarvis] sign-in ${auth.cfg.enabled ? 'required' : 'off (loopback only)'}` +
+    (PUBLIC_URL ? ` · public at ${PUBLIC_URL.origin}` : ''),
+)
+console.log(
+  `[jarvis] vault ${vault.enabled ? `${vault.cfg.path}${vault.cfg.repo ? ` ⇄ ${vault.cfg.repo}` : ''}${vault.cfg.writes ? '' : ' (read-only)'}` : 'not configured — set JARVIS_VAULT or JARVIS_VAULT_REPO'}`,
+)
+console.log(
+  `[jarvis] github ${github.enabled ? (github.cfg.writes ? 'connected (can post)' : 'connected (read-only)') : 'not configured — set GITHUB_TOKEN'}`,
+)
+console.log(
+  `[jarvis] other models ${models.enabled ? [models.cfg.anthropicKey && 'Claude (API key)', models.cfg.openrouterKey && 'OpenRouter'].filter(Boolean).join(' + ') : 'off — set OPENROUTER_API_KEY and/or JARVIS_ANTHROPIC_API_KEY'}`,
+)
+if (existsSync(DIST)) console.log('[jarvis] serving the built dashboard at / and the HUD at /hud')
 console.log(
   `[jarvis] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
     (ACCOUNT_CONNECTORS ? ' · account connectors ON' : ' · account connectors off'),
@@ -1126,8 +1428,12 @@ const RESULT_FAILURES = {
   default: 'The turn ended without an answer.',
 }
 
-wss.on('connection', (socket) => {
-  console.log('[jarvis] client connected')
+wss.on('connection', (socket, req) => {
+  const client =
+    new URL(req.url ?? '/', 'http://x').searchParams.get('client') === 'dashboard' ? 'dashboard' : 'hud'
+  console.log(`[jarvis] ${client} connected`)
+  /** Each question's text by id, for the conversation log in the vault. */
+  const questions = new Map()
 
   // Answer the HUD straight away rather than making it wait for the agent's
   // first turn. Refined later by the real init message.
@@ -1301,29 +1607,33 @@ wss.on('connection', (socket) => {
         jarvis: displayServer(
           (panel) => send({ type: 'panel', panel }),
           (blade) => send({ type: 'blade', blade }),
-          { camera: !DISABLED.has('camera') },
+          { camera: client === 'hud' && !DISABLED.has('camera') },
         ),
+        // The brain and GitHub, when configured.
+        ...(vault.enabled ? { jarvis_vault: vaultServer(vault) } : {}),
+        ...(github.enabled ? { jarvis_github: githubServer(github) } : {}),
+        ...(models.enabled ? { jarvis_models: modelsServer(models) } : {}),
         // The interface controls, on the same socket. A separate key because
         // MCP tool names are `mcp__<key>__<tool>` and one key can only carry
         // one server; the underscore in it is why decideTool and announceTool
         // both name `jarvis_ui` explicitly.
-        ...(DISABLED.has('interface')
+        ...(DISABLED.has('interface') || client !== 'hud'
           ? {}
           : { jarvis_ui: uiServer((op, args) => send({ type: 'ui', op, args })) }),
         // The user's own Chrome, over the extension's native-host socket. It
         // holds no per-connection state, but it is built here with the rest so
         // the write gate is read once, at the same point as everything else.
-        ...(DISABLED.has('browser')
+        ...(DISABLED.has('browser') || client !== 'hud'
           ? {}
           : { jarvis_chrome: chromeServer({ allowWrites: ALLOW_WRITES }) }),
         // The camera, which unlike everything else here has to ask and wait.
-        ...(DISABLED.has('camera') ? {} : { jarvis_eyes: visionServer(ask) }),
+        ...(DISABLED.has('camera') || client !== 'hud' ? {} : { jarvis_eyes: visionServer(ask) }),
       },
       // A plain system prompt, not the claude_code preset. The preset is
       // tuned for a coding agent — verbose, file-oriented, and a large chunk
       // of input tokens on every turn. Replacing it makes the persona stick,
       // keeps answers short enough to speak, and cuts cost per turn.
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: systemPromptFor(client),
       // Run from JARVIS's own workspace rather than the home directory. MCP
       // discovery does not depend on it — settingSources is empty and the
       // servers are passed in explicitly above — and file tools resolve
@@ -1473,6 +1783,10 @@ wss.on('connection', (socket) => {
             // nothing to say — the HUD stops spinning and JARVIS stands there
             // silent. Say what happened instead.
             if (msg.subtype === 'success') {
+              if (vault.enabled && answering) {
+                void vault.logExchange(questions.get(answering), msg.result ?? '')
+                questions.delete(answering)
+              }
               sendTurn({
                 type: 'done',
                 text: msg.result ?? '',
@@ -1557,6 +1871,10 @@ wss.on('connection', (socket) => {
        */
       const text = msg.text
       const id = typeof msg.id === 'string' ? msg.id : null
+      if (id) {
+        questions.set(id, text)
+        if (questions.size > 50) questions.delete(questions.keys().next().value)
+      }
       void settling.then(() => {
         answering = id
         if (deliver) {

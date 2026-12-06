@@ -71,7 +71,21 @@ export const BACKEND: 'bridge' | 'direct' = choice(
  * `wss://` maps to `https://` on its own, which is why this is a prefix swap
  * rather than a hardcoded scheme.
  */
-export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? 'ws://localhost:8787'
+export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? defaultBridgeUrl()
+
+/**
+ * In development the page comes from Vite (5173-5199, or 4173-4199 for
+ * `vite preview`) and the bridge sits beside it on 8787. Anywhere else — the
+ * bridge serving the built app itself, locally or in the cloud — the bridge is
+ * this page's own origin, over wss when the page is https.
+ */
+function defaultBridgeUrl(): string {
+  if (typeof location === 'undefined') return 'ws://localhost:8787'
+  const port = Number(location.port)
+  const dev = (port >= 5173 && port <= 5199) || (port >= 4173 && port <= 4199)
+  if (dev) return 'ws://localhost:8787'
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`
+}
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
 
 /**
@@ -136,9 +150,10 @@ export const env = {
   porcupineKey: str(import.meta.env.VITE_PICOVOICE_ACCESS_KEY) ?? '',
 }
 
-/** `claude-opus-5` is the strongest model; `claude-sonnet-5` trades a little
- *  quality for lower latency if you find responses feel slow on camera. */
-export const MODEL = 'claude-opus-5'
+/** Direct mode only. Claude Fable 5.2 is the most capable model and the
+ *  bridge's default too; `claude-opus-5-5` costs half as much and answers
+ *  sooner if responses feel slow on camera. */
+export const MODEL = 'claude-fable-5-2'
 
 /**
  * Fast mode runs the same Opus 5 at up to 2.5x output speed. It is a research

@@ -15,6 +15,114 @@ listens through the browser's own speech, and everything still works.
 
 ---
 
+## The dashboard and the cloud brain
+
+Beside the holographic HUD there is a **JARVIS dashboard**: a chat window you can
+type or talk to, with your notes, your GitHub and JARVIS's status beside it. It
+is built to run in the cloud, so you sign in from your PC, phone or any browser
+and reach the same JARVIS with the same memory.
+
+- **Talk to it.** Click the mic and just speak — no wake word. He answers out
+  loud as the reply streams in, and **you can interrupt at any time**: start
+  talking and he stops mid-sentence and takes your new question. Typing works
+  the same way; **Stop** or **Esc** cuts him off.
+- **The brain is your Obsidian vault.** JARVIS searches and reads your notes
+  before answering anything personal, stores lasting facts in
+  `JARVIS/Memory.md` (loaded at the start of every conversation), writes to your
+  daily note when you say "note that…", and logs every conversation to
+  `JARVIS/Conversations/<date>.md` — all as ordinary notes you see in Obsidian.
+- **GitHub.** Notifications, pull requests waiting on your review, your open
+  PRs, issues, files and commits. Opening issues and commenting are available
+  when writes are on.
+- **Claude Fable 5.2** is the default model (`JARVIS_MODEL` to change it).
+- **Every other AI model.** With `OPENROUTER_API_KEY` set, JARVIS can put a
+  question to any model on openrouter.ai: GPT, Gemini, Grok, Llama, DeepSeek,
+  Mistral, Qwen and hundreds more. Claude models (Fable 5.2, Opus 5.5,
+  Sonnet 5.5, Haiku 5.5) are included, or are called directly with
+  `JARVIS_ANTHROPIC_API_KEY`. Say *"ask GPT what it thinks"* or *"compare
+  Fable and Gemini on this"*, and the answer comes back to the chat.
+- **Sign-in.** On the internet the whole app sits behind a passphrase and a
+  signed, HttpOnly session cookie. The bridge refuses to listen on a public
+  address without one.
+
+**On a Mac, one line installs everything** (Homebrew, Node, Claude Code,
+JARVIS, the brain connection and a *Start JARVIS* launcher on the Desktop).
+Paste it into Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Danny132dev/jarvis/claude/gallant-hypatia-e4goxj/scripts/install-mac.sh | bash
+```
+
+Locally: `npm start`, then open <http://localhost:5173/dashboard.html> (the HUD
+stays at <http://localhost:5173>). Or `npm run serve` to build once and have the
+bridge serve both at <http://localhost:8787> (dashboard) and `/hud`.
+
+### Connect your Obsidian vault
+
+Pick one:
+
+- **The bridge runs on the same PC as Obsidian:** set
+  `JARVIS_VAULT=/path/to/your/vault`. JARVIS reads and writes the folder directly.
+- **The bridge runs in the cloud (or another machine):** keep the vault in a
+  private GitHub repository with the **Obsidian Git** community plugin (set it to
+  auto-pull and auto-push every few minutes), then set
+  `JARVIS_VAULT_REPO=yourname/your-vault` and `GITHUB_TOKEN`. The bridge clones
+  it, pulls every five minutes, and commits and pushes what JARVIS writes, so
+  his notes show up in Obsidian on your PC and your edits reach him.
+
+`JARVIS_VAULT_WRITES=0` makes the vault read-only; `JARVIS_LOG_CONVERSATIONS=0`
+stops the conversation log.
+
+### Connect GitHub
+
+Create a personal access token (fine-grained: read access to the repositories
+you want, plus **Contents: read & write** on the vault repository if you sync
+it; classic: `repo` and `notifications`) and set `GITHUB_TOKEN`. Posting issues
+and comments additionally needs `JARVIS_GITHUB_WRITES=1` or
+`JARVIS_ALLOW_WRITES=1`.
+
+### Run it in the cloud
+
+The repository ships a `Dockerfile` and a Render blueprint (`render.yaml`); any
+host that runs a container works the same way (Railway, Fly.io, a VPS).
+
+1. **Claude login for the brain.** On your PC run `claude setup-token` and copy
+   the token it prints. That is your Claude Code subscription, used by the
+   hosted JARVIS — set it as `CLAUDE_CODE_OAUTH_TOKEN`. (An `ANTHROPIC_API_KEY`
+   works too, billed to that API account.)
+2. **Deploy.** On Render: *New → Blueprint*, choose this repository, and fill
+   in the values it asks for:
+   - `JARVIS_PUBLIC_URL` — the address you will open, e.g. `https://jarvis-abcd.onrender.com`
+   - `JARVIS_PASSWORD` — your sign-in passphrase (make it long)
+   - `CLAUDE_CODE_OAUTH_TOKEN` — from step 1
+   - `GITHUB_TOKEN`, `JARVIS_VAULT_REPO` — for GitHub and the vault
+   A 1 GB disk at `/data` keeps the vault clone and workspace across deploys.
+3. **Open it** anywhere, sign in, and talk. On a phone, *Add to Home Screen*
+   installs it like an app.
+
+Elsewhere, build and run the container with the same variables, and put it
+behind HTTPS (the browser only allows the microphone on HTTPS or localhost):
+
+```bash
+docker build -t jarvis .
+```
+
+```bash
+docker run -p 8787:8787 -v jarvis-data:/data -e JARVIS_PUBLIC_URL=https://jarvis.example.com -e JARVIS_PASSWORD=... -e JARVIS_SESSION_SECRET=... -e CLAUDE_CODE_OAUTH_TOKEN=... -e GITHUB_TOKEN=... -e JARVIS_VAULT_REPO=you/vault jarvis
+```
+
+In the container, browser control and the camera are off (`JARVIS_DISABLE`),
+since there is no Chrome or webcam on a server; and actions stay read-only
+unless you set `JARVIS_ALLOW_WRITES=1` — which there means a shell inside the
+container, not on your PC.
+
+> **Voice in the dashboard** uses the browser's speech recognition, so talk to
+> it from **Chrome or Edge** (Safari works on recent versions). With
+> `ELEVENLABS_API_KEY` set on the server, JARVIS speaks with the ElevenLabs
+> voice; otherwise with the browser's.
+
+---
+
 ## Requirements
 
 **In one line:** a Claude Code subscription, plus two free things every computer
@@ -108,9 +216,9 @@ WebSocket (plus a few HTTP endpoints) on `ws://localhost:8787`.
 rest. The bridge can. And because it is the Agent SDK, it authenticates off your
 existing Claude Code login: no API key, billed to that same Claude account.
 
-**The model.** `claude-opus-5` at effort `medium` by default. Override with the
+**The model.** `claude-fable-5-2` at effort `high` by default. Override with the
 `JARVIS_MODEL` and `JARVIS_EFFORT` environment variables. On startup the bridge
-prints its choice, e.g. `[jarvis] model claude-opus-5 · effort medium`.
+prints its choice, e.g. `[jarvis] model claude-fable-5-2 · effort high`.
 
 ### The voice pipeline
 
@@ -231,8 +339,22 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `JARVIS_BRIDGE_PORT` | `8787` | Port for the WebSocket + HTTP endpoints |
 | `JARVIS_BRIDGE_HOST` | `127.0.0.1` | Interface to listen on. Any other address puts the agent on your network |
 | `JARVIS_ALLOWED_HOSTS` | none | Extra hostnames the bridge answers to; a request for any other name gets a 403 |
-| `JARVIS_MODEL` | `claude-opus-5` | Model to run |
-| `JARVIS_EFFORT` | `medium` | Reasoning effort |
+| `JARVIS_MODEL` | `claude-fable-5-2` | Model to run |
+| `JARVIS_EFFORT` | `high` | Reasoning effort |
+| `JARVIS_PASSWORD` | none | Turns sign-in on; required to listen on anything but loopback |
+| `JARVIS_SESSION_SECRET` | random | Signs session cookies; set it so sign-ins survive restarts |
+| `JARVIS_SESSION_DAYS` | `30` | How long a sign-in lasts |
+| `JARVIS_PUBLIC_URL` | none | The public address; its host and origin are trusted automatically |
+| `JARVIS_VAULT` | none | Folder of your Obsidian vault |
+| `JARVIS_VAULT_REPO` | none | `owner/repo` holding the vault; cloned, pulled and pushed with `GITHUB_TOKEN` |
+| `JARVIS_VAULT_BRANCH` | repo default | Branch of the vault repository |
+| `JARVIS_VAULT_WRITES` | on | `0` makes the vault read-only |
+| `JARVIS_LOG_CONVERSATIONS` | on | `0` stops logging conversations to the vault |
+| `JARVIS_DAILY_FOLDER` | `Daily` | Folder for daily notes |
+| `GITHUB_TOKEN` | none | Enables the GitHub tools and vault sync |
+| `JARVIS_GITHUB_WRITES` | off | `1` lets JARVIS open issues and comment |
+| `OPENROUTER_API_KEY` | none | Lets JARVIS ask any model on openrouter.ai |
+| `JARVIS_ANTHROPIC_API_KEY` | none | Calls Claude models directly for `ask_model` (kept separate from `ANTHROPIC_API_KEY`, which would move JARVIS's own brain onto that key) |
 | `JARVIS_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |
 | `JARVIS_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |
 | `JARVIS_ACCOUNT_CONNECTORS` | off | `1` lets your claude.ai account's connectors join the session |
