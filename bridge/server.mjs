@@ -146,6 +146,51 @@ function hostAllowed(host) {
 }
 
 /**
+ * Remote access: your phone, your PC, anything that is not this machine.
+ *
+ * The bridge itself still listens on loopback only. Remote mode
+ * (`npm start -- --remote`) puts the face on the network and has the Vite dev
+ * server forward /bridge to here, marking each forwarded request with
+ * x-jarvis-proxied. Every such request must carry the access key — as a
+ * `jarvis_key` cookie (SameSite=Strict, so another site's page can't send it)
+ * or a `key` query parameter — because anyone who can open this socket can
+ * drive the agent on your Claude account. With the key, the Origin check is
+ * waived: the page's origin is whatever name your phone used to reach it.
+ */
+const ACCESS_KEY = process.env.JARVIS_ACCESS_KEY?.trim() ?? ''
+const { timingSafeEqual } = await import('node:crypto')
+
+function presentedKey(req) {
+  const asked = new URL(req.url ?? '/', 'http://x').searchParams.get('key')
+  if (asked) return asked
+  const m = /(?:^|;\s*)jarvis_key=([^;]+)/.exec(req.headers.cookie ?? '')
+  if (!m) return ''
+  try {
+    return decodeURIComponent(m[1])
+  } catch {
+    return ''
+  }
+}
+
+function keyOk(req) {
+  if (!ACCESS_KEY) return false
+  const a = Buffer.from(presentedKey(req))
+  const b = Buffer.from(ACCESS_KEY)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+const isProxied = (req) => req.headers['x-jarvis-proxied'] === '1'
+
+/** Strips the access key from a URL before it is routed, so endpoints that
+ *  read their own query string never see it. */
+function withoutKey(url) {
+  if (!url || !url.includes('key=')) return url
+  const u = new URL(url, 'http://x')
+  u.searchParams.delete('key')
+  return u.pathname + (u.search === '?' ? '' : u.search)
+}
+
+/**
  * Voice is a bad interface for a confirmation dialog: there is no window to
  * click and the model can't pause for one. So the bridge decides.
  *
@@ -177,7 +222,30 @@ const DISABLED = new Set(
  * The orchestrator model. Override with JARVIS_MODEL to trade quality for pace
  * — claude-sonnet-5 is noticeably snappier on camera if Opus feels slow.
  */
-const MODEL = process.env.JARVIS_MODEL ?? 'claude-opus-5'
+const MODEL = process.env.JARVIS_MODEL?.trim() || 'claude-opus-5-5'
+
+/**
+ * The models the interface may switch to at runtime. The dashboard's model
+ * picker sends one of these; anything else is refused, so a page cannot point
+ * the agent at an arbitrary id. Keep in step with src/lib/models.ts.
+ * JARVIS_MODELS adds more (comma separated) without editing this file.
+ */
+const MODEL_CHOICES = [
+  ...new Set([
+    'claude-fable-5-2',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'claude-haiku-5-5',
+    'claude-fable-5-1',
+    'claude-opus-5',
+    'claude-sonnet-5',
+    MODEL,
+    ...(process.env.JARVIS_MODELS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ]),
+]
 
 /**
  * How hard the model thinks before answering.
@@ -722,11 +790,19 @@ const handleRequest = async (req, res) => {
     return res.end('forbidden')
   }
   const origin = req.headers.origin
-  if (origin && !originAllowed(origin)) {
+  if (isProxied(req)) {
+    // Came in from the network through the face's proxy: the key is the only
+    // thing that counts, whatever the origin.
+    if (!keyOk(req)) {
+      res.writeHead(401)
+      return res.end('access key required')
+    }
+  } else if (origin && !originAllowed(origin)) {
     console.warn(`[jarvis] refused http request from origin ${origin}`)
     res.writeHead(403, { vary: 'origin' })
     return res.end('forbidden')
   }
+  req.url = withoutKey(req.url)
   const cors = corsFor(req)
 
   if (req.method === 'OPTIONS') {
@@ -742,7 +818,9 @@ const handleRequest = async (req, res) => {
     // student with nothing configured still has a working assistant.
     const eleven = Boolean(elevenKey())
     res.writeHead(200, { ...cors, 'content-type': 'application/json' })
-    return res.end(JSON.stringify({ ok: true, tts: eleven, stt: eleven }))
+    return res.end(
+      JSON.stringify({ ok: true, tts: eleven, stt: eleven, model: MODEL, models: MODEL_CHOICES }),
+    )
   }
 
   // Serve local image files to the page. Screenshots and generated art land on
@@ -1050,6 +1128,13 @@ const wss = new WebSocketServer({
       console.warn(`[jarvis] rejected websocket for host ${req.headers.host ?? '(none)'}`)
       return done(false, 403, 'Forbidden')
     }
+    if (isProxied(req)) {
+      if (!keyOk(req)) {
+        console.warn('[jarvis] rejected remote websocket without a valid access key')
+        return done(false, 401, 'Unauthorized')
+      }
+      return done(true)
+    }
     if (!originAllowed(origin)) {
       console.warn(
         `[jarvis] rejected websocket from origin ${origin ?? '(none)'}` +
@@ -1086,7 +1171,8 @@ if (!LOOPBACK) {
 console.log(
   `[jarvis] speech ${elevenKey() ? 'via ElevenLabs (key from MCP config)' : 'using browser fallback voice'}`,
 )
-console.log(`[jarvis] model ${MODEL} · effort ${EFFORT}`)
+console.log(`[jarvis] model ${MODEL} · effort ${EFFORT} · switchable to ${MODEL_CHOICES.length} models`)
+if (ACCESS_KEY) console.log('[jarvis] remote access ON — proxied requests need the access key')
 console.log(
   `[jarvis] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
     (ACCOUNT_CONNECTORS ? ' · account connectors ON' : ' · account connectors off'),
@@ -1126,14 +1212,25 @@ const RESULT_FAILURES = {
   default: 'The turn ended without an answer.',
 }
 
-wss.on('connection', (socket) => {
+wss.on('connection', (socket, req) => {
   console.log('[jarvis] client connected')
+
+  /**
+   * The model this session runs on. The page asks for its saved choice in the
+   * handshake (?model=), so a reconnect comes back on the same brain, and can
+   * switch it any time with a `set_model` frame — the agent keeps the
+   * conversation, only the model behind the next answer changes.
+   */
+  const asked = new URL(req.url ?? '/', 'http://x').searchParams.get('model')
+  let model = asked && MODEL_CHOICES.includes(asked) ? asked : MODEL
 
   // Answer the HUD straight away rather than making it wait for the agent's
   // first turn. Refined later by the real init message.
   socket.send(
     JSON.stringify({ type: 'ready', servers: Object.keys(MCP_SERVERS) }),
   )
+  socket.send(JSON.stringify({ type: 'model', model, models: MODEL_CHOICES }))
+  if (model !== MODEL) console.log(`[jarvis] session model ${model}`)
 
   /** Resolves the pending user message into the SDK's input generator. */
   let deliver = null
@@ -1355,7 +1452,7 @@ wss.on('connection', (socket) => {
       // Normally your own `/model` preference would decide, but that lives in
       // the settings files `settingSources: []` deliberately stops loading, so
       // without this line nothing in the project has a say at all.
-      model: MODEL,
+      model,
       effort: EFFORT,
       maxTurns: 24,
       // Nothing resumes a JARVIS session — every socket starts a new one — so
@@ -1567,6 +1664,31 @@ wss.on('connection', (socket) => {
           inbox.push(text)
         }
       })
+    }
+
+    if (msg.type === 'set_model' && typeof msg.model === 'string') {
+      const next = msg.model
+      if (!MODEL_CHOICES.includes(next)) {
+        send({ type: 'model_error', model, message: `Unknown model ${next}.` })
+        return
+      }
+      // Queued behind any interrupt that is settling, like a question, so the
+      // switch lands between turns rather than in the middle of one.
+      void settling
+        .then(() => session.setModel(next))
+        .then(() => {
+          model = next
+          console.log(`[jarvis] model switched to ${model}`)
+          send({ type: 'model', model, models: MODEL_CHOICES })
+        })
+        .catch((err) => {
+          console.error('[jarvis] model switch failed:', err)
+          send({
+            type: 'model_error',
+            model,
+            message: `Could not switch to ${next}: ${err?.message ?? err}`,
+          })
+        })
     }
 
     if (msg.type === 'reply' && typeof msg.id === 'string') {

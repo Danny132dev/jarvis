@@ -1,6 +1,7 @@
 import type { AskHandlers } from './anthropic'
 import type { Blade, Panel } from '../store'
 import { BRIDGE_WS_URL } from '../config'
+import { currentModel } from './models'
 
 /**
  * Client for the local bridge (see bridge/server.mjs).
@@ -35,6 +36,8 @@ type Frame = {
   seconds?: number
   when?: string
   servers?: Array<string | { name?: string }>
+  model?: string
+  models?: string[]
 }
 
 /** Every question gets an id so its answer can be told from anyone else's. */
@@ -52,6 +55,24 @@ export const bridgeServers = () => servers
 let onServers: ((s: string[]) => void) | null = null
 export function watchServers(fn: (s: string[]) => void) {
   onServers = fn
+}
+
+/**
+ * The model the bridge session is actually running on, as it reports it — not
+ * merely what was asked for, so the dashboard can show a refused switch.
+ */
+export type ModelState = { model: string; models: string[]; error?: string }
+let onModel: ((m: ModelState) => void) | null = null
+export function watchModel(fn: (m: ModelState) => void) {
+  onModel = fn
+}
+
+/** Ask the live session to switch models. If the socket is down this is a
+ *  no-op: the next connection asks for the saved choice in its handshake. */
+export function setBridgeModel(model: string): void {
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: 'set_model', model }))
+  }
 }
 
 /** Panels arrive out of band — they're pushed while a turn is in flight,
@@ -177,6 +198,14 @@ function dispatch(ws: WebSocket) {
         .filter(Boolean)
       onServers?.(servers)
       firstReady.resolve()
+    } else if (msg.type === 'model' && msg.model) {
+      onModel?.({ model: msg.model, models: msg.models ?? [] })
+    } else if (msg.type === 'model_error') {
+      onModel?.({
+        model: msg.model ?? currentModel(),
+        models: msg.models ?? [],
+        error: msg.message ?? 'The model could not be changed.',
+      })
     } else if (msg.type === 'panel' && msg.panel) {
       onPanel?.(msg.panel)
     } else if (msg.type === 'blade' && msg.blade) {
@@ -218,7 +247,11 @@ function connect(): Promise<WebSocket> {
   firstReady = deferred()
 
   connecting = new Promise<WebSocket>((resolve, reject) => {
-    const ws = new WebSocket(BRIDGE_WS_URL)
+    // The saved model rides in the handshake, so a reconnect — which is a new
+    // agent session — comes back on the same brain rather than the default.
+    const url = new URL(BRIDGE_WS_URL)
+    url.searchParams.set('model', currentModel())
+    const ws = new WebSocket(url.toString())
     let settled = false
 
     /**

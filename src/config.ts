@@ -71,7 +71,20 @@ export const BACKEND: 'bridge' | 'direct' = choice(
  * `wss://` maps to `https://` on its own, which is why this is a prefix swap
  * rather than a hardcoded scheme.
  */
-export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? 'ws://localhost:8787'
+/**
+ * Remote mode (`npm start -- --remote`) serves the face on the network and
+ * forwards /bridge to the bridge, which stays on loopback. A phone or PC then
+ * reaches the brain through the same address it loaded the page from — so the
+ * bridge URL is derived from the page rather than pointed at localhost, which
+ * on a phone would be the phone.
+ */
+export const VIA_PROXY = flag('VITE_BRIDGE_PROXY', import.meta.env.VITE_BRIDGE_PROXY, false)
+
+export const BRIDGE_WS_URL =
+  str(import.meta.env.VITE_BRIDGE_URL) ??
+  (VIA_PROXY
+    ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/bridge`
+    : 'ws://localhost:8787')
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
 
 /**
@@ -136,14 +149,13 @@ export const env = {
   porcupineKey: str(import.meta.env.VITE_PICOVOICE_ACCESS_KEY) ?? '',
 }
 
-/** `claude-opus-5` is the strongest model; `claude-sonnet-5` trades a little
- *  quality for lower latency if you find responses feel slow on camera. */
-export const MODEL = 'claude-opus-5'
-
 /**
- * Fast mode runs the same Opus 5 at up to 2.5x output speed. It is a research
- * preview on the Claude API and costs $10/$50 per Mtok instead of $5/$25.
- * For a recorded demo the snappiness is worth it; flip to false to save money.
+ * The model is chosen at runtime from the dashboard — see src/lib/models.ts.
+ *
+ * Fast mode runs the chosen model at up to 2.5x output speed, at premium
+ * pricing, on the models that offer it (Opus 5.5 and Fable 5.2; Opus 5 as a
+ * research preview). It is skipped automatically on models without it.
+ * Flip to false to save money.
  */
 export const FAST_MODE = true
 

@@ -3,9 +3,10 @@ import * as direct from './anthropic'
 import * as bridge from './bridge'
 import type { AskHandlers, Msg } from './anthropic'
 import type { Blade, Panel } from '../store'
+import { chooseModel, onModelChange } from './models'
 
 export type { AskHandlers, Msg }
-export type { ConnectionState } from './bridge'
+export type { ConnectionState, ModelState } from './bridge'
 
 /**
  * Picks the brain. Both backends answer a question and stream text and tool
@@ -128,4 +129,24 @@ export function watchConnection(
 /** Labels for the HUD's SYSTEMS rail. */
 export function connectedLabels(): string[] {
   return usingBridge ? bridge.bridgeServers() : direct.connectedLabels()
+}
+
+/**
+ * Switching the model.
+ *
+ * The choice is saved (src/lib/models.ts) and every open page follows it. On
+ * the bridge the live agent session is told to switch, so the conversation
+ * carries on with a new brain behind it; on the direct path the next request
+ * simply names the new model.
+ */
+export function selectModel(id: string): boolean {
+  return chooseModel(id)
+}
+
+if (usingBridge) onModelChange((id) => bridge.setBridgeModel(id))
+
+/** What the bridge reports it is running on. Never fires on the direct path,
+ *  where the selected model is by definition the one in use. */
+export function watchModel(fn: (m: bridge.ModelState) => void): void {
+  if (usingBridge) bridge.watchModel(fn)
 }

@@ -82,6 +82,72 @@ Click **INITIALISE**, allow the microphone when asked, and say **"Hey Jarvis"**.
 
 ---
 
+## The dashboard
+
+Open **http://localhost:5173/dashboard** (the voice HUD stays at `/`). It is
+your desk view of JARVIS:
+
+- **JARVIS chat**: type, or tap the mic, and he answers on screen. Tick
+  *Speak replies* to hear him too. Quick-action chips get you started.
+- **Neural core**: the live brain. The reactor, the Input → Model → Tools →
+  Output pipeline and the activity feed all light up as JARVIS listens,
+  thinks, calls tools and answers. Below it: reply count, average response
+  time, tool calls.
+- **Model picker** (top bar): Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 and
+  more, with what each costs. The switch is live.
+- **Tasks** (with *Ask JARVIS to prioritise*), **Notes**, **Systems** (which
+  brain, model and tool servers are connected) and **Displays** (panels JARVIS
+  puts up).
+- **Settings** (⚙): your name and how JARVIS addresses you, plus the voice:
+  pick the system voice and fine-tune pace and pitch, with *Test voice*.
+
+Chat history, tasks, notes and settings stay in that browser's local storage,
+so each device keeps its own.
+
+**About the voice.** JARVIS speaks in a calm, measured British RP voice tuned
+to the character. It is not a copy of any real actor's voice. For the best
+result on a Mac, install *Daniel (Enhanced)* (System Settings → Accessibility →
+Spoken Content → System Voice → Manage Voices), or add an ElevenLabs key for a
+studio-grade British voice.
+
+## Use it from your phone and PC
+
+JARVIS runs on one computer (your Mac, say), and every other device opens it in
+a browser. Start it in remote mode:
+
+```bash
+npm run start:remote
+```
+
+It prints links like `http://Daniels-MacBook-Pro.local:5173/dashboard#key=…`.
+Open one on your phone or PC (same Wi-Fi). The page remembers the key, so
+afterwards you can bookmark the link without the `#key=…` part. Add it to your
+phone's home screen for an app-like icon.
+
+How it stays safe: the brain still listens only on the Mac itself. The face
+forwards `/bridge` to it, and every forwarded request must carry the access key,
+because anyone who can talk to the brain can use your Claude account. The key
+lives in `.jarvis/access-key`. Delete that file and restart to lock out every
+device at once.
+
+**Away from home, and voice on your phone.** Browsers allow the microphone
+only on `https` pages (or on `localhost`), so over plain Wi-Fi your phone gets
+the full dashboard by typing, but not the mic. Both are fixed by
+[Tailscale](https://tailscale.com) (free for personal use):
+
+1. Install Tailscale on the Mac, your phone and your PC, and sign in to the
+   same account on each.
+2. On the Mac, with JARVIS running in remote mode:
+
+   ```bash
+   tailscale serve --bg 5173
+   ```
+
+3. Open `https://<your-mac>.<your-tailnet>.ts.net/dashboard#key=…` on any of
+   your devices, from anywhere. It's https, so the mic and voice work too.
+
+The Mac has to be on, and JARVIS running, for other devices to reach it.
+
 ## How it works
 
 JARVIS is two processes. The browser is the face and the voice; the bridge is
@@ -108,9 +174,12 @@ WebSocket (plus a few HTTP endpoints) on `ws://localhost:8787`.
 rest. The bridge can. And because it is the Agent SDK, it authenticates off your
 existing Claude Code login: no API key, billed to that same Claude account.
 
-**The model.** `claude-opus-5` at effort `medium` by default. Override with the
-`JARVIS_MODEL` and `JARVIS_EFFORT` environment variables. On startup the bridge
-prints its choice, e.g. `[jarvis] model claude-opus-5 · effort medium`.
+**The model.** `claude-opus-5-5` (Opus 5.5) by default, and you can switch it
+live from the dashboard's model picker: Fable 5.2, Opus 5.5, Sonnet 5.5,
+Haiku 5.5, and the previous Fable, Opus and Sonnet. The switch happens on the
+running session, so the conversation carries on with a new brain behind it, and
+the choice is remembered. `JARVIS_MODEL` sets the starting default and
+`JARVIS_EFFORT` the reasoning effort.
 
 ### The voice pipeline
 
@@ -231,7 +300,9 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `JARVIS_BRIDGE_PORT` | `8787` | Port for the WebSocket + HTTP endpoints |
 | `JARVIS_BRIDGE_HOST` | `127.0.0.1` | Interface to listen on. Any other address puts the agent on your network |
 | `JARVIS_ALLOWED_HOSTS` | none | Extra hostnames the bridge answers to; a request for any other name gets a 403 |
-| `JARVIS_MODEL` | `claude-opus-5` | Model to run |
+| `JARVIS_MODEL` | `claude-opus-5-5` | Default model (the dashboard can switch it live) |
+| `JARVIS_MODELS` | none | Extra model ids, comma-separated, to allow in the picker's switch |
+| `JARVIS_ACCESS_KEY` | none | Remote-mode access key; `npm run start:remote` generates one for you |
 | `JARVIS_EFFORT` | `medium` | Reasoning effort |
 | `JARVIS_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |
 | `JARVIS_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |

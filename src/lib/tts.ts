@@ -27,7 +27,7 @@ import { caps } from './capabilities'
  * emptied.
  */
 
-type Speaker = {
+export type Speaker = {
   /** Feed streamed text in. Complete sentences are spoken as they appear. */
   push: (delta: string) => void
   /** Speak a phrase ahead of anything still queued. Used for filler like
@@ -163,6 +163,52 @@ const MAX_UNSPOKEN = 220
 // ---------------------------------------------------------------------------
 
 const VOICE_PREF_KEY = 'jarvis.voice'
+
+/**
+ * Pace and pitch for the system voice, adjustable from the dashboard's voice
+ * panel. The defaults are the character tuning described where they are used
+ * below; the dashboard only lets you nudge them for your own voices and ears.
+ */
+const RATE_KEY = 'jarvis.voice.rate'
+const PITCH_KEY = 'jarvis.voice.pitch'
+export const VOICE_DEFAULTS = { rate: 0.92, pitch: 0.95 }
+
+function storedNumber(key: string, fallback: number, lo: number, hi: number): number {
+  try {
+    const n = Number(localStorage.getItem(key))
+    return localStorage.getItem(key) !== null && Number.isFinite(n)
+      ? Math.min(hi, Math.max(lo, n))
+      : fallback
+  } catch {
+    return fallback
+  }
+}
+
+export function voiceTuning(): { rate: number; pitch: number } {
+  return {
+    rate: storedNumber(RATE_KEY, VOICE_DEFAULTS.rate, 0.5, 1.5),
+    pitch: storedNumber(PITCH_KEY, VOICE_DEFAULTS.pitch, 0.5, 1.5),
+  }
+}
+
+export function setVoiceTuning(t: { rate?: number; pitch?: number }): void {
+  try {
+    if (t.rate !== undefined) localStorage.setItem(RATE_KEY, String(t.rate))
+    if (t.pitch !== undefined) localStorage.setItem(PITCH_KEY, String(t.pitch))
+  } catch {
+    // Unavailable storage just means the defaults stay.
+  }
+}
+
+/** Pick a specific installed voice by name (the dashboard's voice list). */
+export function chooseVoice(name: string): void {
+  try {
+    localStorage.setItem(VOICE_PREF_KEY, name)
+  } catch {
+    // See setVoiceTuning.
+  }
+  cachedVoice = undefined
+}
 
 /**
  * Rank installed voices by how close they are to the character: a British
@@ -481,11 +527,11 @@ export function createSpeaker(): Speaker {
       // Deliberate, and deliberately invariant — the character's pace does not
       // change with stakes, and that steadiness is most of the effect. This
       // lands around 130 wpm, below the median for film dialogue.
-      u.rate = 0.92
+      u.rate = voiceTuning().rate
       // Mid-baritone, and *not* pushed lower for gravitas. The voice is
       // clarity-weighted rather than chest-weighted; dropping it further reads
       // as a film-trailer voiceover, which is the wrong character entirely.
-      u.pitch = 0.95
+      u.pitch = voiceTuning().pitch
 
       // speechSynthesis exposes no amplitude, so drive the reactor from a
       // synthetic envelope. It only has to look like speech, not match it.

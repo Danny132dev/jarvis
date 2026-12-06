@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk'
-import { env, MODEL, FAST_MODE, SYSTEM_PROMPT, activeServers } from '../config'
+import { env, FAST_MODE, SYSTEM_PROMPT, activeServers } from '../config'
+import { currentModel, modelInfo } from './models'
 
 /**
  * The Claude API supports CORS, so the browser can talk to it directly — no
@@ -54,15 +55,20 @@ export async function ask(
   let text = ''
   cancelled = false
 
+  const model = currentModel()
+  // Fast mode only where the model has it: GA on Opus 5.5 and Fable 5.2 (no
+  // beta flag), a research preview behind a beta flag on Opus 5, and an error
+  // anywhere else — so it is simply left off on the rest.
+  const fast = FAST_MODE ? (modelInfo(model)?.fast ?? false) : false
   const betas = ['mcp-client-2025-11-20']
-  if (FAST_MODE) betas.push('fast-mode-2026-02-01')
+  if (fast === 'beta') betas.push('fast-mode-2026-02-01')
 
   const params = {
-    model: MODEL,
+    model,
     max_tokens: 4096,
     system: SYSTEM_PROMPT,
     betas,
-    ...(FAST_MODE ? { speed: 'fast' as const } : {}),
+    ...(fast ? { speed: 'fast' as const } : {}),
     // Thinking stays on at low effort. Disabling it entirely on Opus 5 can make
     // the model write tool calls into its visible text instead of emitting a
     // real tool_use block, which would silently break every integration here.

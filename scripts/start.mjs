@@ -12,7 +12,9 @@
 
 import { spawn } from 'node:child_process'
 import process from 'node:process'
-import { cpSync, existsSync, mkdirSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { networkInterfaces, hostname } from 'node:os'
 
 /**
  * Put MediaPipe's WebAssembly where the page can actually load it.
@@ -45,6 +47,41 @@ function vendorWasm() {
 }
 
 const writes = process.argv.includes('--writes')
+
+/**
+ * --remote: open JARVIS to your other devices — phone, PC, another Mac.
+ *
+ * The face listens on the network and forwards /bridge to the brain, which
+ * stays on loopback. An access key guards it: anyone who can reach the brain
+ * can drive the agent on your Claude account, so a device on the same Wi-Fi
+ * gets nothing without it. The key is kept in .jarvis/access-key so the links
+ * you saved on your phone keep working across restarts; delete the file to
+ * revoke every device at once.
+ */
+const remote = process.argv.includes('--remote')
+
+function accessKey() {
+  if (process.env.JARVIS_ACCESS_KEY?.trim()) return process.env.JARVIS_ACCESS_KEY.trim()
+  const file = '.jarvis/access-key'
+  if (existsSync(file)) {
+    const saved = readFileSync(file, 'utf8').trim()
+    if (saved) return saved
+  }
+  const key = randomBytes(18).toString('base64url')
+  mkdirSync('.jarvis', { recursive: true })
+  writeFileSync(file, key + '\n', { mode: 0o600 })
+  return key
+}
+
+function lanAddresses() {
+  const out = []
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) {
+      if (a.family === 'IPv4' && !a.internal) out.push(a.address)
+    }
+  }
+  return out
+}
 
 // A dim label per process, so the interleaved logs stay readable.
 const paint = (tag, colour) => (line) =>
@@ -106,6 +143,14 @@ process.on('SIGTERM', () => shutdown(0))
  */
 const port = process.env.PORT
 const bridgeEnv = writes ? { JARVIS_ALLOW_WRITES: '1' } : {}
+const faceEnv = {}
+let key = ''
+if (remote) {
+  key = accessKey()
+  bridgeEnv.JARVIS_ACCESS_KEY = key
+  faceEnv.JARVIS_REMOTE = '1'
+  faceEnv.VITE_BRIDGE_PROXY = '1'
+}
 if (port) {
   bridgeEnv.JARVIS_ALLOWED_ORIGINS = `http://localhost:${port},http://127.0.0.1:${port}`
   console.log(`  serving the face on port ${port}; the bridge will accept it.\n`)
@@ -117,9 +162,26 @@ console.log('\nJ.A.R.V.I.S. starting — the brain and the face.\n')
 run('bridge', 'node', ['bridge/server.mjs'], '36', bridgeEnv)
 // npm is a shell script on most systems; call the vite binary directly so we do
 // not need shell:true (which would break the argument handling above).
-run('face', process.execPath, ['node_modules/vite/bin/vite.js'], '35', {})
+run('face', process.execPath, ['node_modules/vite/bin/vite.js'], '35', faceEnv)
 
 console.log(
   '\nWhen it says the dev server is ready, open the URL it prints in Chrome,\n' +
-    'click INITIALISE, and say "Hey Jarvis". Ctrl-C stops everything.\n',
+    'click INITIALISE, and say "Hey Jarvis". Ctrl-C stops everything.\n' +
+    `Your dashboard is at http://localhost:${port || 5173}/dashboard\n`,
 )
+
+if (remote) {
+  const p = port || 5173
+  const links = [`${hostname().replace(/\.local$/, '')}.local`, ...lanAddresses()].map(
+    (h) => `    http://${h}:${p}/dashboard#key=${key}`,
+  )
+  console.log(
+    '\n  REMOTE ACCESS IS ON. Open one of these on your phone or PC (same Wi-Fi):\n' +
+      links.join('\n') +
+      '\n\n  The #key=… part is your access key — the page remembers it after the first\n' +
+      '  visit, so bookmark the link without it. Keep it private: it lets a device\n' +
+      '  use JARVIS on your Claude account. Delete .jarvis/access-key to revoke it.\n' +
+      '  Away from home, or for voice on your phone (which needs https), use\n' +
+      '  Tailscale — see "Use it from your phone and PC" in the README.\n',
+  )
+}
