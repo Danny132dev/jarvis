@@ -159,7 +159,7 @@ textarea.notes{width:100%;min-height:150px;resize:vertical;padding:10px;border:1
       <label class="field"><span>Call me</span><input id="pAddr" placeholder="sir"></label>
       <label class="field"><span>Effort</span><select id="effort"><option value="low">Low · fastest</option><option value="medium">Medium</option><option value="high">High · deepest</option></select></label>
       <label class="field"><span>Speak replies</span><input type="checkbox" id="speak" style="flex:none;width:20px;height:20px;accent-color:var(--cy)"></label>
-      <label class="field"><span>Voice</span><select id="voice"><option value="glassy">Glassy</option><option value="rounded">Rounded</option><option value="buttery">Buttery</option><option value="airy">Airy</option></select></label>
+      <label class="field"><span>Voice</span><select id="voice"><option value="jarvis">JARVIS · British</option><option value="glassy">Glassy</option><option value="rounded">Rounded</option><option value="buttery">Buttery</option><option value="airy">Airy</option></select></label>
       <label class="field"><span>Pace</span><input type="range" id="rate" min="0.7" max="1.3" step="0.05"><span id="rateV"></span></label>
       <button class="btn" id="testVoice" type="button">Test voice</button>
       <p class="hint" id="syncNote">Your chat, tasks, notes and settings are saved to your Claude account, so this page shows the same on your PC, Mac and phone.</p>
@@ -176,7 +176,7 @@ textarea.notes{width:100%;min-height:150px;resize:vertical;padding:10px;border:1
     <input id="tIn" autocomplete="off" enterkeyhint="send" placeholder="Speak with your keyboard's 🎤, or type" aria-label="Say something">
     <button class="big" id="tMic" type="button" aria-label="Talk">🎙</button>
   </form>
-  <p class="tip" id="tTip">On a phone: tap the box, then the microphone key on your keyboard, and speak. JARVIS sends when you pause and answers out loud.</p>
+  <p class="tip" id="tTip"></p>
 </div>
 <script>
 {
@@ -189,8 +189,8 @@ const fmt=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}
 const uid=()=>Math.random().toString(36).slice(2,10);
 
 // ---- state (mirrored to the account's private storage) ----
-const S={profile:{name:'',addr:'sir'},settings:{model:'claude-opus-5-5',effort:'medium',speak:false,voice:'glassy',rate:0.95},tasks:{items:[]},notes:{text:''},chat:{msgs:[]}};
-let db=null,me=null,sample=null,tts=null,dict=null,busy=false,ctrl=null,phase='idle',actions=0,talking=false,speakOut=null;
+const S={profile:{name:'',addr:'sir'},settings:{model:'claude-opus-5-5',effort:'medium',speak:false,voice:'jarvis',rate:1,v:2},tasks:{items:[]},notes:{text:''},chat:{msgs:[]}};
+let db=null,me=null,sample=null,tts=null,dict=null,busy=false,ctrl=null,phase='idle',actions=0,talking=false,speakOut=null,turnNo=0,callOn=false;
 const edited={};
 
 MODELS.forEach(([v,l])=>$('model').insertAdjacentHTML('beforeend',`<option value="${v}">${esc(l)}</option>`));
@@ -215,6 +215,55 @@ function setState(cls,text){$('state').className='state '+(cls||'');$('state').q
 
 // local copy first, so the page opens instantly
 for(const k of Object.keys(S)){try{const v=JSON.parse(localStorage.getItem('jv.'+k));if(v&&typeof v==='object')S[k]=Object.assign(S[k],v)}catch{}}
+
+function migrate(){if(S.settings.v!==2){S.settings.v=2;S.settings.voice='jarvis';S.settings.rate=1}}
+migrate();
+
+// ---- his voice ----
+// A British male voice from the device itself (Daniel on Apple, Ryan or George
+// on Windows, Google UK English Male in Chrome). Unlike the page's Claude voice
+// it can talk while the microphone is open, which is what makes a hands-free
+// conversation with interruptions possible.
+const SY=window.speechSynthesis||null;let bVoice=null;
+function pickVoice(){
+  if(!SY)return null;const vs=SY.getVoices()||[];if(!vs.length)return null;
+  const gb=vs.filter(v=>/^en[-_]GB/i.test(v.lang));
+  const pref=[/Ryan.*Natural/i,/Thomas.*Natural/i,/Daniel/i,/Google UK English Male/i,/George/i,/Arthur/i,/Oliver/i,/Ryan/i,/Malcolm/i];
+  for(const re of pref){const v=gb.find(v=>re.test(v.name));if(v)return v}
+  return gb.find(v=>!/female|Serena|Kate|Martha|Stephanie|Libby|Sonia|Hazel|Susan|Fiona|Moira|Maisie|Mia|Bella/i.test(v.name))||null;
+}
+if(SY){bVoice=pickVoice();try{SY.addEventListener('voiceschanged',()=>{bVoice=pickVoice()})}catch{}}
+const useBrowserVoice=()=>S.settings.voice==='jarvis'&&!!SY&&!!bVoice;
+let spokeTo=0,spokenPrefix='',pendingUtter=0,sayResolve=null,sayDone=Promise.resolve(),echoText='',echoUntil=0;
+const cleanSpeech=t=>t.replace(/[*_#`>|~]/g,'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/https?:\/\/\S+/g,'').replace(/\s+/g,' ').trim();
+function sayChunk(chunk){
+  chunk=cleanSpeech(chunk);if(!chunk||!useBrowserVoice())return;
+  const u=new SpeechSynthesisUtterance(chunk);u.voice=bVoice;u.lang=bVoice.lang;u.rate=Number(S.settings.rate)||1;u.pitch=0.9;
+  if(pendingUtter===0)sayDone=new Promise(r=>{sayResolve=r});
+  pendingUtter++;echoText+=' '+chunk;
+  let fin=false;const done=()=>{if(fin)return;fin=true;pendingUtter=Math.max(0,pendingUtter-1);if(!pendingUtter){echoUntil=Date.now()+2000;const r=sayResolve;sayResolve=null;r&&r();if(!busy)setPhase(callOn?'listen':'idle')}};
+  u.onstart=()=>{setPhase('out')};u.onend=done;u.onerror=done;
+  setTimeout(done,chunk.length*140+8000);
+  SY.speak(u);
+}
+// Speak finished sentences as the answer streams in, so he starts talking at once.
+function feedSpeech(full,final){
+  if(!full||full==='Thinking...')return;
+  if(!full.startsWith(spokenPrefix)){spokeTo=0;spokenPrefix=''}
+  let end=full.length;
+  if(!final){const rest=full.slice(spokeTo),m=rest.match(/^[\s\S]*[.!?…](?=\s|$)/);if(!m)return;end=spokeTo+m[0].length}
+  const chunk=full.slice(spokeTo,end);spokeTo=end;spokenPrefix=full.slice(0,end);
+  for(const part of chunk.split(/(?<=[.!?…])\s+/))sayChunk(part);
+}
+function stopSpeech(){if(SY)SY.cancel();pendingUtter=0;const r=sayResolve;sayResolve=null;r&&r();echoUntil=Date.now()+1200;tts&&tts.stop()}
+const speakingNow=()=>pendingUtter>0||Date.now()<echoUntil;
+const words=t=>(t.toLowerCase().match(/[a-z0-9']+/g)||[]);
+// The microphone hears him through the speakers; drop what is only his own words.
+function isEcho(heard){
+  if(!speakingNow())return false;
+  const w=words(heard);if(!w.length)return true;const mine=new Set(words(echoText));
+  return w.filter(x=>mine.has(x)).length/w.length>=0.6;
+}
 
 // ---- rendering ----
 function renderAll(){renderProfile();renderSettings();renderTasks();renderNotes();renderChat();renderStats()}
@@ -246,7 +295,7 @@ function renderStats(){
 const feed=[];
 function log(kind,text){feed.push({kind,text,at:Date.now()});if(feed.length>60)feed.shift();$('feed').innerHTML=feed.slice().reverse().map(f=>`<li class="${f.kind}"><time>${fmt(f.at)}</time><span>${esc(f.text)}</span></li>`).join('')}
 const PH={idle:'Standing by',listen:'Listening',think:'Thinking',tool:'Taking action',out:'Responding'};
-const TPH={idle:'Tap the mic and speak',listen:'Listening…',think:'Thinking…',tool:'Taking action…',out:'Speaking…'};
+const TPH={idle:'Standing by',listen:'Listening…',think:'Thinking…',tool:'Taking action…',out:'Speaking…'};
 function setPhase(p){phase=p;$('phase').textContent=PH[p];if($('tPhase'))$('tPhase').textContent=TPH[p];for(const[k,id]of[['listen','n-in'],['think','n-think'],['tool','n-tool'],['out','n-out']])$(id).classList.toggle('on',p===k)}
 
 // ---- the neural core ----
@@ -287,7 +336,8 @@ Their notes: ${S.notes.text?S.notes.text.slice(0,1500):'none'}.`;
 async function send(text){
   text=text.trim();if(!text)return;
   if(!sample){log('err','Claude is not available on this page view.');return}
-  if(busy)stop();
+  if(busy||speakingNow())stop();
+  const my=++turnNo;const voiceOut=S.settings.speak||talking;spokeTo=0;spokenPrefix='';echoText='';
   const hist=S.chat.msgs.filter(m=>m.r!=='s'&&m.t&&!m.err).slice(-16);
   const u={r:'u',t:text,at:Date.now()},j={r:'j',t:'',at:Date.now(),model:S.settings.model,tools:[]};
   S.chat.msgs.push(u,j);if(S.chat.msgs.length>80)S.chat.msgs=S.chat.msgs.slice(-80);
@@ -298,21 +348,34 @@ async function send(text){
   ctrl=new AbortController();const t=performance.now();let first=true;
   const wrapped=tools.map(tl=>({...tl,execute:a=>{setPhase('tool');actions++;j.tools.push(tl.name.replace('_',' '));log('tool',tl.name.replace('_',' ')+': '+(a.text||'').slice(0,50));renderChat();renderStats();return tl.execute(a)}}));
   try{
-    const res=await sample(input,{model:S.settings.model,effort:S.settings.effort,cache:false,signal:ctrl.signal,tools:wrapped,onText:({text})=>{if(first&&text&&text!=='Thinking...'){first=false;setPhase('out');log('out','Answer streaming…')}if(text&&text!=='Thinking...'){j.t=text;renderChat()}}});
+    const res=await sample(input,{model:S.settings.model,effort:S.settings.effort,cache:false,signal:ctrl.signal,tools:wrapped,onText:({text})=>{if(my!==turnNo)return;if(first&&text&&text!=='Thinking...'){first=false;setPhase('out');log('out','Answer streaming…')}if(text&&text!=='Thinking...'){j.t=text;renderChat();if(talking)$('tSaid').textContent=text;if(voiceOut&&useBrowserVoice())feedSpeech(text,false)}}});
     j.t=res.text||j.t||'(no answer)';j.ms=Math.round(performance.now()-t);
     if(res.modelApplied&&res.modelApplied!==S.settings.model){j.model=res.modelApplied;log('err',`${NAME(S.settings.model)} was unavailable; answered on ${NAME(res.modelApplied)}.`)}
     log('out',`Done in ${(j.ms/1000).toFixed(1)}s`);
     if(talking)$('tSaid').textContent=j.t;
-    if((S.settings.speak||talking)&&tts){speakOut=tts.speak(j.t.slice(0,2000),{voice:S.settings.voice,rate:Number(S.settings.rate),language:'en'}).catch(()=>{})}
+    if(voiceOut&&my===turnNo){
+      if(useBrowserVoice()){feedSpeech(j.t,true);speakOut=sayDone}
+      else if(tts){
+        // The page's Claude voice can't speak while the mic is open, so the
+        // microphone pauses for the answer and a tap brings it back.
+        if(callOn&&dict)await dict.stop().catch(()=>{});
+        const v=S.settings.voice==='jarvis'?'rounded':S.settings.voice;
+        speakOut=tts.speak(cleanSpeech(j.t).slice(0,2000),{voice:v,rate:Number(S.settings.rate),language:'en'}).catch(()=>{});
+      }
+    }
   }catch(e){
     if(ctrl.signal.aborted){j.t=j.t||'(stopped)'}else{j.t=e&&e.code==='not_granted'?'Claude access was declined for this page. Reload and allow it to talk to JARVIS.':e&&e.code==='rate_limited'?'Too many requests just now. Give it a moment, then try again.':'Something went wrong: '+(e&&e.message||e);j.err=true;log('err',j.t)}
     if(talking&&j.err)$('tSaid').textContent=j.t;
-  }finally{busy=false;ctrl=null;setBusy();renderChat();renderStats();save('chat');
-    if(speakOut){setPhase('out');await speakOut;speakOut=null}
-    setPhase('idle');
+  }finally{
+    renderChat();renderStats();save('chat');
+    if(my===turnNo){busy=false;ctrl=null;setBusy();
+      if(speakOut){const w=speakOut;speakOut=null;setPhase('out');await w}
+      if(my===turnNo&&!busy)setPhase(callOn?'listen':'idle');
+    }
   }
 }
-function stop(){ctrl&&ctrl.abort();tts&&tts.stop();log('','Stopped.')}
+function stop(){ctrl&&ctrl.abort();stopSpeech();log('','Stopped.')}
+function bargeIn(){if(!(busy||speakingNow()))return;ctrl&&ctrl.abort();stopSpeech();setPhase('listen');log('','Interrupted.')}
 function setBusy(){const b=$('send');b.textContent=busy?'Stop':'Send';b.className='btn '+(busy?'stop':'go');b.type=busy?'button':'submit'}
 
 // ---- events ----
@@ -331,7 +394,11 @@ $('pAddr').addEventListener('input',()=>{S.profile.addr=$('pAddr').value.slice(0
 for(const[id,key,num]of[['model','model'],['effort','effort'],['voice','voice'],['rate','rate',1]]){$(id).addEventListener('change',()=>{const old=S.settings.model;S.settings[key]=num?Number($(id).value):$(id).value;save('settings');renderSettings();if(key==='model'&&old!==S.settings.model){S.chat.msgs.push({r:'s',t:'Model switched to '+NAME(S.settings.model),at:Date.now()});renderChat();log('','Brain switched to '+NAME(S.settings.model))}})}
 $('rate').addEventListener('input',()=>{$('rateV').textContent=Number($('rate').value).toFixed(2)});
 $('speak').addEventListener('change',()=>{S.settings.speak=$('speak').checked;save('settings')});
-$('testVoice').addEventListener('click',()=>{if(!tts){log('err','Speech is not available in this view.');return}const n=S.profile.name||S.profile.addr||'sir';tts.speak(`At your service, ${n}. All systems are online.`,{voice:S.settings.voice,rate:Number(S.settings.rate),language:'en'}).catch(e=>log('err','Voice: '+(e.code||e)))});
+$('testVoice').addEventListener('click',()=>{const n=S.profile.addr||S.profile.name||'sir',line=`At your service, ${n}. All systems are online.`;stopSpeech();
+  if(useBrowserVoice()){echoText='';sayChunk(line);log('','Voice: '+bVoice.name);return}
+  if(S.settings.voice==='jarvis')log('err','No British voice on this device; using a Claude voice.');
+  if(!tts){log('err','Speech is not available in this view.');return}
+  tts.speak(line,{voice:S.settings.voice==='jarvis'?'rounded':S.settings.voice,rate:Number(S.settings.rate),language:'en'}).catch(e=>log('err','Voice: '+(e.code||e)))});
 let dictText='';
 $('mic').addEventListener('click',()=>{
   if(!dict)return;
@@ -342,27 +409,44 @@ $('mic').addEventListener('click',()=>{
 setInterval(()=>{const n=new Date();$('clock').textContent=n.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});$('date').textContent=n.toLocaleDateString([],{weekday:'long',day:'numeric',month:'long'})},1000);
 
 // ---- talk mode ----
-let tTimer=0,dictInTalk='';
-function openTalk(){talking=true;$('talk').hidden=false;$('tSaid').textContent='';$('tHeard').textContent='';$('tIn').value='';
-  if(dict){$('tTip').textContent='Tap the mic, speak, then tap it again (or just pause). JARVIS answers out loud.';$('tIn').placeholder='Or type here'}
-  if(!tts)$('tTip').textContent+=' (Spoken replies are not available in this view, so answers appear as text.)'}
-function closeTalk(){talking=false;$('talk').hidden=true;clearTimeout(tTimer);if(dict&&$('tMic').classList.contains('on'))dict.stop().catch(()=>{});tts&&tts.stop()}
-function talkSend(){clearTimeout(tTimer);const v=$('tIn').value.trim();if(!v||busy)return;$('tHeard').textContent='You: '+v;$('tSaid').textContent='';$('tIn').value='';$('tIn').blur();send(v)}
+// With dictation (Chrome or the Claude desktop app on a computer): one tap and
+// it is a call. The mic stays open, a pause sends what you said, he answers
+// out loud, and talking over him stops him. On a phone the page gets no
+// microphone, so the keyboard's own dictation key stands in.
+let tTimer=0,heardBuf='',endTimer=0;
+function talkTip(){
+  if(dict)$('tTip').textContent=callOn?'Just talk. Pause and he answers; talk over him to interrupt. Headphones help if he hears himself.':'Tap the orb to talk.';
+  else $('tTip').textContent='On a phone this page can\'t use the microphone itself: tap the box, then the 🎤 key on your keyboard, and speak. He sends when you pause and answers out loud.';
+}
+function startCall(){
+  if(!dict||callOn)return;heardBuf='';
+  dict.start().catch(e=>{callOn=false;$('tTip').textContent=e&&e.code==='not_granted'?'Microphone was declined. Allow it for claude.ai, then tap the orb.':'Could not start the microphone. Tap the orb to try again.'});
+}
+function commitHeard(){clearTimeout(endTimer);const v=heardBuf.trim();heardBuf='';if(!v)return;$('tHeard').textContent='You: '+v;$('tSaid').textContent='';send(v)}
+function openTalk(){
+  talking=true;$('talk').hidden=false;$('tSaid').textContent='';$('tHeard').textContent='';$('tIn').value='';
+  if(dict){$('tIn').placeholder='Or type here';startCall()}
+  // Said from inside the tap: phones only let a page speak after one.
+  stopSpeech();echoText='';const n=S.profile.addr||'sir';
+  if(useBrowserVoice())sayChunk(`At your service, ${n}.`);
+  talkTip();setPhase(dict?'listen':'idle');
+}
+function closeTalk(){talking=false;$('talk').hidden=true;clearTimeout(tTimer);clearTimeout(endTimer);heardBuf='';if(dict&&callOn)dict.stop().catch(()=>{});stop();setPhase('idle')}
+function talkSend(){clearTimeout(tTimer);const v=$('tIn').value.trim();if(!v)return;$('tHeard').textContent='You: '+v;$('tSaid').textContent='';$('tIn').value='';$('tIn').blur();send(v)}
 $('talkOpen').addEventListener('click',openTalk);
 $('talkClose').addEventListener('click',closeTalk);
 $('tForm').addEventListener('submit',e=>{e.preventDefault();talkSend()});
 $('tIn').addEventListener('input',()=>{
-  // Keyboard dictation types words in as you speak; a pause means you are done.
-  if(phase==='out'&&tts)tts.stop();
-  if($('tIn').value.trim()){setPhase('listen');clearTimeout(tTimer);tTimer=setTimeout(talkSend,2200)}
+  if(busy||speakingNow())bargeIn();
+  if($('tIn').value.trim()){setPhase('listen');clearTimeout(tTimer);tTimer=setTimeout(talkSend,2000)}
 });
-$('tMic').addEventListener('click',()=>{
-  if(busy||phase==='out'){stop();setPhase('idle');return}
-  if(dict){
-    if($('tMic').classList.contains('on')){dict.stop().catch(()=>{});return}
-    dictInTalk='';dict.start().catch(e=>{$('tTip').textContent=e&&e.code==='not_granted'?'Microphone was declined. Use the keyboard microphone in the box instead.':'Could not start listening. Use the keyboard microphone in the box instead.'});
-  }else{$('tIn').focus();$('tTip').textContent='Now tap the 🎤 key on your keyboard and speak. JARVIS sends when you pause.'}
-});
+function orbTap(){
+  if(busy||speakingNow()){bargeIn();return}
+  if(dict){if(callOn)dict.stop().catch(()=>{});else startCall();return}
+  $('tIn').focus();
+}
+$('tMic').addEventListener('click',orbTap);
+$('cv2').addEventListener('click',orbTap);
 
 renderAll();setPhase('idle');
 
@@ -373,16 +457,30 @@ renderAll();setPhase('idle');
   sample=s;tts=t;dict=di;
   if(!sample)$('coreNote').textContent='Claude unavailable here';
   if(dict){$('mic').hidden=false;
-    dict.onPartial(({text})=>{if(talking)$('tHeard').textContent=dictInTalk+text;else $('input').value=dictText+text});
-    dict.onFinal(({text})=>{if(talking){dictInTalk+=text+' ';$('tHeard').textContent=dictInTalk}else{dictText+=text+' ';$('input').value=dictText}});
+    dict.onPartial(({text})=>{
+      if(!talking){$('input').value=dictText+text;return}
+      if(isEcho(text))return;
+      // Talking over him: two words (or "stop") is an interruption, not noise.
+      if((busy||speakingNow())&&(words(text).length>=2||/\b(stop|wait|jarvis|quiet)\b/i.test(text)))bargeIn();
+      clearTimeout(endTimer);$('tHeard').textContent=(heardBuf+' '+text).trim();
+      if(!busy&&!speakingNow())setPhase('listen');
+    });
+    dict.onFinal(({text})=>{
+      if(!talking){dictText+=text+' ';$('input').value=dictText;return}
+      if(isEcho(text))return;
+      if(busy||speakingNow())bargeIn();
+      heardBuf+=' '+text;$('tHeard').textContent=heardBuf.trim();
+      clearTimeout(endTimer);endTimer=setTimeout(commitHeard,1100);
+    });
     dict.onState(({state,reason})=>{const on=state==='listening';$('mic').classList.toggle('on',on);$('tMic').classList.toggle('on',on);
+      if(talking){callOn=on;talkTip();if(on){if(!busy&&!speakingNow())setPhase('listen');return}
+        if(heardBuf.trim())commitHeard();else if(!busy&&!speakingNow())setPhase('idle');return}
       if(on){setPhase('listen');log('','Listening…');return}
       if(phase==='listen')setPhase('idle');
-      if(talking){if(dictInTalk.trim()&&!busy){const v=dictInTalk.trim();dictInTalk='';$('tHeard').textContent='You: '+v;send(v)}return}
       if((reason==='stopped'||reason==='viewer_stopped')&&$('input').value.trim()&&!busy)send($('input').value)});
     renderChat();
   }
-  if(tts)tts.onState(({state})=>{if(state==='speaking'&&!busy)setPhase('out');else if(state==='idle'&&!busy)setPhase('idle')});
+  if(tts)tts.onState(({state})=>{if(state==='speaking'&&!busy)setPhase('out');else if(state==='idle'&&!busy)setPhase(callOn?'listen':'idle')});
   me=u?await u.id():null;db=d;
   if(!db||!me){setState('bad','Saved on this device only');$('syncNote').textContent='Sign in to claude.ai to keep your data in sync across devices. For now it is saved in this browser only.';return}
   const timer=setTimeout(()=>setState('bad','Storage not reachable yet'),10000);
