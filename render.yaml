@@ -1,0 +1,33 @@
+# One-click deploy on Render: New > Blueprint, point it at this repository.
+# Fill in the secrets it asks for (marked sync: false) in the dashboard.
+services:
+  - type: web
+    name: jarvis
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: jarvis-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      # The address you will open, e.g. https://jarvis-xxxx.onrender.com
+      - key: JARVIS_PUBLIC_URL
+        sync: false
+      # Your sign-in passphrase for the dashboard. Make it long.
+      - key: JARVIS_PASSWORD
+        sync: false
+      - key: JARVIS_SESSION_SECRET
+        generateValue: true
+      # Claude Code login for the brain: run `claude setup-token` on your PC
+      # and paste the token here. (Or set ANTHROPIC_API_KEY instead.)
+      - key: CLAUDE_CODE_OAUTH_TOKEN
+        sync: false
+      # GitHub personal access token: GitHub tools + vault sync.
+      - key: GITHUB_TOKEN
+        sync: false
+      # The GitHub repo your Obsidian vault syncs to, e.g. yourname/obsidian-vault
+      - key: JARVIS_VAULT_REPO
+        sync: false
+      - key: JARVIS_MODEL
+        value: claude-fable-5-2

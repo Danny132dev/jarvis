@@ -2,7 +2,7 @@
   "name": "jarvis",
   "private": true,
   "version": "0.0.0",
-  "description": "A browser voice assistant with an Iron Man holographic interface, driven by Claude Code through a small Node bridge.",
+  "description": "JARVIS: a personal AI assistant with a voice HUD and a web dashboard, driven by Claude Code, with an Obsidian vault as its long-term memory and GitHub as its hands.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -17,7 +17,8 @@
     "preview": "vite preview",
     "bridge": "node bridge/server.mjs",
     "bridge:writes": "node bridge/server.mjs --writes",
-    "setup": "node scripts/setup.mjs"
+    "setup": "node scripts/setup.mjs",
+    "serve": "vite build && node bridge/server.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.220",
