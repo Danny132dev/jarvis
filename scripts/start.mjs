@@ -10,7 +10,7 @@
  * browser, send things): `npm start -- --writes`.
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import process from 'node:process'
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
@@ -170,18 +170,87 @@ console.log(
     `Your dashboard is at http://localhost:${port || 5173}/dashboard\n`,
 )
 
+/**
+ * Tailscale: an https address for JARVIS that works from anywhere.
+ *
+ * Browsers only allow the microphone on https pages (or on localhost), so on a
+ * phone over plain Wi-Fi JARVIS can read but not listen. If Tailscale is
+ * installed and signed in on this computer, `tailscale serve` publishes the
+ * face at https://<this-computer>.<your-tailnet>.ts.net — a real certificate,
+ * reachable only by devices signed in to your own Tailscale account, at home or
+ * away. It is set up on every start, so there is nothing to remember.
+ * JARVIS_TAILSCALE=0 turns it off.
+ */
+function tailscaleBinary() {
+  const candidates = [
+    'tailscale',
+    'C:\\Program Files\\Tailscale\\tailscale.exe',
+    '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+    '/usr/local/bin/tailscale',
+    '/opt/homebrew/bin/tailscale',
+  ]
+  for (const bin of candidates) {
+    try {
+      execFileSync(bin, ['version'], { stdio: 'ignore', timeout: 5000 })
+      return bin
+    } catch {
+      // Not this one.
+    }
+  }
+  return null
+}
+
+function tailscaleServe(p) {
+  if (process.env.JARVIS_TAILSCALE === '0') return { url: null, note: '' }
+  const bin = tailscaleBinary()
+  if (!bin) return { url: null, note: 'Tailscale is not installed on this computer.' }
+  let name = ''
+  try {
+    const status = JSON.parse(
+      execFileSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 8000 }),
+    )
+    if (status.BackendState !== 'Running') {
+      return { url: null, note: 'Tailscale is installed but not signed in — open the app and log in.' }
+    }
+    name = String(status.Self?.DNSName ?? '').replace(/\.$/, '')
+  } catch {
+    return { url: null, note: 'Could not read Tailscale status.' }
+  }
+  if (!name) return { url: null, note: 'Tailscale has no MagicDNS name for this computer.' }
+  try {
+    execFileSync(bin, ['serve', '--bg', String(p)], { encoding: 'utf8', timeout: 20000 })
+  } catch (err) {
+    const out = `${err.stdout ?? ''}${err.stderr ?? ''}`.trim()
+    return {
+      url: null,
+      note:
+        'tailscale serve failed. Usually HTTPS certificates are off for your tailnet: ' +
+        'turn on MagicDNS and HTTPS in the Tailscale admin console (DNS page), then restart.' +
+        (out ? `\n    tailscale said: ${out.split('\n').slice(0, 3).join(' ')}` : ''),
+    }
+  }
+  return { url: `https://${name}`, note: '' }
+}
+
 if (remote) {
   const p = port || 5173
-  const links = [`${hostname().replace(/\.local$/, '')}.local`, ...lanAddresses()].map(
-    (h) => `    http://${h}:${p}/dashboard#key=${key}`,
+  const ts = tailscaleServe(p)
+  const wifi = [`${hostname().replace(/\.local$/, '')}.local`, ...lanAddresses()].map(
+    (h) => `http://${h}:${p}/dashboard#key=${key}`,
   )
+  const best = ts.url ? `${ts.url}/dashboard#key=${key}` : null
+  const voice = ts.url ? `${ts.url}/#key=${key}` : null
   // Started in the background at boot there is no terminal to read these
   // from, so they are written down too.
   try {
     writeFileSync(
       '.jarvis/links.txt',
-      'Open one of these on your phone or other computers (same Wi-Fi):\n' +
-        links.map((l) => l.trim()).join('\n') +
+      (best
+        ? `ANYWHERE, WITH VOICE (Tailscale, https) — use these on your phone and other computers:\n` +
+          `  Dashboard:  ${best}\n  Voice mode: ${voice}\n\n`
+        : `Tailscale: ${ts.note}\n\n`) +
+        'Same Wi-Fi only (typing works; the microphone needs the https link above):\n' +
+        wifi.map((l) => `  ${l}`).join('\n') +
         '\n',
       { mode: 0o600 },
     )
@@ -189,13 +258,15 @@ if (remote) {
     // Not worth failing the start over.
   }
   console.log(
-    '\n  REMOTE ACCESS IS ON. Open one of these on your phone or PC (same Wi-Fi):\n' +
-      links.join('\n') +
+    '\n  REMOTE ACCESS IS ON.\n' +
+      (best
+        ? `\n  Anywhere, with voice (Tailscale):\n    ${best}\n    ${voice}   (voice mode)\n`
+        : `\n  Tailscale: ${ts.note}\n`) +
+      '\n  Same Wi-Fi only (no microphone on phones):\n' +
+      wifi.map((l) => `    ${l}`).join('\n') +
       '\n\n  The #key=… part is your access key — the page remembers it after the first\n' +
       '  visit, so bookmark the link without it. Keep it private: it lets a device\n' +
       '  use JARVIS on your Claude account. Delete .jarvis/access-key to revoke it.\n' +
-      '  Away from home, or for voice on your phone (which needs https), use\n' +
-      '  Tailscale — see "Use it from your phone and PC" in the README.\n' +
       '  These links are also saved in .jarvis/links.txt.\n',
   )
 }

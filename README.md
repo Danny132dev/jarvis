@@ -140,16 +140,17 @@ only on `https` pages (or on `localhost`), so over plain Wi-Fi your phone gets
 the full dashboard by typing, but not the mic. Both are fixed by
 [Tailscale](https://tailscale.com) (free for personal use):
 
-1. Install Tailscale on the Mac, your phone and your PC, and sign in to the
-   same account on each.
-2. On the Mac, with JARVIS running in remote mode:
+1. Install Tailscale on the host, your phone and your other computers, and
+   sign in to the same account on each.
+2. In the Tailscale admin console, on the DNS page, make sure **MagicDNS** and
+   **HTTPS certificates** are on.
+3. Restart JARVIS on the host (or just restart the host). Remote mode spots
+   Tailscale and publishes JARVIS at `https://<host>.<your-tailnet>.ts.net`
+   by itself, and writes that link to `.jarvis/links.txt`. Open it on your
+   phone: it's https, so the mic and voice work too, at home or away.
 
-   ```bash
-   tailscale serve --bg 5173
-   ```
-
-3. Open `https://<your-mac>.<your-tailnet>.ts.net/dashboard#key=…` on any of
-   your devices, from anywhere. It's https, so the mic and voice work too.
+Only devices signed in to your Tailscale account can reach that address.
+`JARVIS_TAILSCALE=0` turns this off.
 
 The host has to be on, and JARVIS running, for other devices to reach it.
 
