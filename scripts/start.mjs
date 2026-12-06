@@ -235,41 +235,71 @@ function tailscaleServe(p) {
   return { url: `https://${name}`, note: '' }
 }
 
-if (remote) {
-  const p = port || 5173
-  const ts = tailscaleServe(p)
+/**
+ * Write down where your other devices can reach JARVIS: links.txt for you to
+ * read, links.json for the dashboard's "Phone" QR code.
+ */
+function writeLinks(ts, p) {
   const wifi = [`${hostname().replace(/\.local$/, '')}.local`, ...lanAddresses()].map(
     (h) => `http://${h}:${p}/dashboard#key=${key}`,
   )
   const best = ts.url ? `${ts.url}/dashboard#key=${key}` : null
   const voice = ts.url ? `${ts.url}/#key=${key}` : null
-  // Started in the background at boot there is no terminal to read these
-  // from, so they are written down too.
   try {
+    mkdirSync('.jarvis', { recursive: true })
     writeFileSync(
       '.jarvis/links.txt',
       (best
         ? `ANYWHERE, WITH VOICE (Tailscale, https) — use these on your phone and other computers:\n` +
-          `  Dashboard:  ${best}\n  Voice mode: ${voice}\n\n`
+          `  Dashboard:  ${best}\n  Voice HUD:  ${voice}\n\n`
         : `Tailscale: ${ts.note}\n\n`) +
         'Same Wi-Fi only (typing works; the microphone needs the https link above):\n' +
         wifi.map((l) => `  ${l}`).join('\n') +
         '\n',
       { mode: 0o600 },
     )
+    writeFileSync(
+      '.jarvis/links.json',
+      JSON.stringify({ ready: Boolean(best), phone: best, voice, wifi, note: ts.note, at: Date.now() }),
+      { mode: 0o600 },
+    )
   } catch {
     // Not worth failing the start over.
   }
+  return { best, voice, wifi }
+}
+
+if (remote) {
+  const p = port || 5173
+  const ts = tailscaleServe(p)
+  const { best, voice, wifi } = writeLinks(ts, p)
   console.log(
     '\n  REMOTE ACCESS IS ON.\n' +
       (best
-        ? `\n  Anywhere, with voice (Tailscale):\n    ${best}\n    ${voice}   (voice mode)\n`
+        ? `\n  Anywhere, with voice (Tailscale):\n    ${best}\n    ${voice}   (voice HUD)\n`
         : `\n  Tailscale: ${ts.note}\n`) +
       '\n  Same Wi-Fi only (no microphone on phones):\n' +
       wifi.map((l) => `    ${l}`).join('\n') +
       '\n\n  The #key=… part is your access key — the page remembers it after the first\n' +
       '  visit, so bookmark the link without it. Keep it private: it lets a device\n' +
       '  use JARVIS on your Claude account. Delete .jarvis/access-key to revoke it.\n' +
-      '  These links are also saved in .jarvis/links.txt.\n',
+      '  These links are also saved in .jarvis/links.txt, and the dashboard shows\n' +
+      '  them as a QR code under "Phone".\n',
   )
+  // Tailscale is often signed in, or given its HTTPS certificate, after JARVIS
+  // has already started (at first install, or when the PC boots before the
+  // network is up). Keep trying in the background, so the phone link appears
+  // without anyone having to restart anything.
+  if (!ts.url && process.env.JARVIS_TAILSCALE !== '0') {
+    const retry = setInterval(() => {
+      const again = tailscaleServe(p)
+      if (again.url) {
+        clearInterval(retry)
+        const links = writeLinks(again, p)
+        console.log(`\n  Tailscale is ready. On your phone, open:\n    ${links.best}\n`)
+      } else {
+        writeLinks(again, p)
+      }
+    }, 20_000)
+  }
 }

@@ -1060,3 +1060,33 @@
   border-color: var(--red);
   color: var(--red);
 }
+
+/* ------------------------------------------------------------- phone link */
+
+.db-phone {
+  text-align: center;
+}
+.db-qr {
+  display: block;
+  width: min(260px, 70vw);
+  margin: 18px auto 8px;
+  image-rendering: pixelated;
+  border-radius: 8px;
+}
+.db-steps {
+  text-align: left;
+  margin: 12px 0;
+  padding-left: 20px;
+  line-height: 1.6;
+}
+.db-url {
+  display: block;
+  margin-top: 6px;
+  word-break: break-all;
+  font-size: 11px;
+  color: var(--dim);
+}
+.db-wait {
+  margin: 24px 0 8px;
+  font-size: 16px;
+}

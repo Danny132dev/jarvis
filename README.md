@@ -42,6 +42,19 @@ language.
 
 ## Quick start
 
+**On a Windows PC, one line does everything.** Open PowerShell and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/danny132dev/jarvis/claude/cool-gauss-solpkm/scripts/install-windows.ps1 | iex
+```
+
+It installs Node.js, Git, Claude Code and Tailscale, downloads JARVIS, signs
+you in to Claude, makes JARVIS start whenever you sign in to Windows, connects
+Tailscale, and opens the dashboard. Then put Tailscale on your phone (same
+account), click **📱 Phone** in the dashboard and scan the QR code.
+
+### By hand
+
 First, install, then start it:
 
 ```bash

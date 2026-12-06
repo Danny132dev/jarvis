@@ -39,6 +39,7 @@ import {
 } from '../lib/attachments'
 import { probeCapabilities } from '../lib/capabilities'
 import { VoiceOverlay } from './VoiceOverlay'
+import { PhoneLink } from './PhoneLink'
 import './dashboard.css'
 
 /**
@@ -143,6 +144,7 @@ export default function Dashboard() {
   const [fileError, setFileError] = useState('')
   const [dragging, setDragging] = useState(false)
   const [voiceOpen, setVoiceOpen] = useState(false)
+  const [phoneOpen, setPhoneOpen] = useState(false)
 
   const historyRef = useRef<Msg[]>([])
   const introduced = useRef(false)
@@ -577,6 +579,11 @@ export default function Dashboard() {
           <button className="db-btn db-voice-btn" onClick={openVoice} title="Hands-free conversation">
             🎙 Talk
           </button>
+          {usingBridge && (
+            <button className="db-btn" onClick={() => setPhoneOpen(true)} title="Open JARVIS on your phone">
+              📱 Phone
+            </button>
+          )}
           <a className="db-btn" href="/" title="The full-screen voice HUD with “Hey Jarvis”">
             HUD
           </a>
@@ -908,6 +915,7 @@ export default function Dashboard() {
         </div>
       </main>
 
+      {phoneOpen && <PhoneLink onClose={() => setPhoneOpen(false)} />}
       {voiceOpen && (
         <VoiceOverlay
           onClose={closeVoice}

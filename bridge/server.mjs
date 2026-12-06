@@ -941,6 +941,20 @@ const handleRequest = async (req, res) => {
     )
   }
 
+  if (req.method === 'GET' && req.url === '/links') {
+    // The addresses `npm start -- --remote` worked out for your other devices
+    // (Tailscale and Wi-Fi), so the dashboard can show them as a QR code. They
+    // carry the access key, which is why this sits behind the same gate.
+    let links = { ready: false, note: 'Remote access is off on this computer.' }
+    try {
+      links = JSON.parse(readFileSync(join(process.cwd(), '.jarvis', 'links.json'), 'utf8'))
+    } catch {
+      // Not started with --remote, or not written yet.
+    }
+    res.writeHead(200, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+    return res.end(JSON.stringify(links))
+  }
+
   if (req.method === 'GET' && req.url === '/store') {
     res.writeHead(200, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
     return res.end(JSON.stringify(await readStore()))
