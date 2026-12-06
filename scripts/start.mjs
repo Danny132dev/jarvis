@@ -159,7 +159,7 @@ if (port) {
 vendorWasm()
 
 console.log('\nJ.A.R.V.I.S. starting — the brain and the face.\n')
-run('bridge', 'node', ['bridge/server.mjs'], '36', bridgeEnv)
+run('bridge', process.execPath, ['bridge/server.mjs'], '36', bridgeEnv)
 // npm is a shell script on most systems; call the vite binary directly so we do
 // not need shell:true (which would break the argument handling above).
 run('face', process.execPath, ['node_modules/vite/bin/vite.js'], '35', faceEnv)
@@ -175,6 +175,19 @@ if (remote) {
   const links = [`${hostname().replace(/\.local$/, '')}.local`, ...lanAddresses()].map(
     (h) => `    http://${h}:${p}/dashboard#key=${key}`,
   )
+  // Started in the background at boot there is no terminal to read these
+  // from, so they are written down too.
+  try {
+    writeFileSync(
+      '.jarvis/links.txt',
+      'Open one of these on your phone or other computers (same Wi-Fi):\n' +
+        links.map((l) => l.trim()).join('\n') +
+        '\n',
+      { mode: 0o600 },
+    )
+  } catch {
+    // Not worth failing the start over.
+  }
   console.log(
     '\n  REMOTE ACCESS IS ON. Open one of these on your phone or PC (same Wi-Fi):\n' +
       links.join('\n') +
@@ -182,6 +195,7 @@ if (remote) {
       '  visit, so bookmark the link without it. Keep it private: it lets a device\n' +
       '  use JARVIS on your Claude account. Delete .jarvis/access-key to revoke it.\n' +
       '  Away from home, or for voice on your phone (which needs https), use\n' +
-      '  Tailscale — see "Use it from your phone and PC" in the README.\n',
+      '  Tailscale — see "Use it from your phone and PC" in the README.\n' +
+      '  These links are also saved in .jarvis/links.txt.\n',
   )
 }

@@ -27,6 +27,7 @@ import {
 } from '../lib/tts'
 import { VIA_PROXY } from '../config'
 import { hasAccessKey, setAccessKey } from '../lib/access'
+import { useSynced, watchSync, type SyncState } from '../lib/sync'
 import { sanitisePanelHtml } from '../ui/sanitise'
 import './dashboard.css'
 
@@ -36,33 +37,9 @@ import './dashboard.css'
  * The voice HUD at / is built for talking; this is built for working — typed
  * conversation, a live view of the brain (the same reactor, driven by what the
  * agent is actually doing), your tasks and notes, the model picker and the
- * voice controls. Everything personal lives in this browser's localStorage, so
- * each of your devices keeps its own copy and nothing is sent anywhere but to
- * JARVIS when you ask him something.
+ * voice controls. Everything personal is stored on the computer that runs
+ * JARVIS (src/lib/sync.ts), so every device you open this on sees the same.
  */
-
-// ---------------------------------------------------------------------------
-// Persistence
-// ---------------------------------------------------------------------------
-
-function useStored<T>(key: string, initial: T) {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const raw = localStorage.getItem(key)
-      return raw === null ? initial : (JSON.parse(raw) as T)
-    } catch {
-      return initial
-    }
-  })
-  useEffect(() => {
-    try {
-      localStorage.setItem(key, JSON.stringify(value))
-    } catch {
-      // Storage full or unavailable: the widget still works for this visit.
-    }
-  }, [key, value])
-  return [value, setValue] as const
-}
 
 const uid = () => Math.random().toString(36).slice(2, 10)
 
@@ -126,11 +103,11 @@ export default function Dashboard() {
   const setPhase = useStore((s) => s.setPhase)
   const setLevel = useStore((s) => s.setLevel)
 
-  const [profile, setProfile] = useStored<Profile>('jarvis.profile', { name: '', address: 'sir' })
-  const [messages, setMessages] = useStored<ChatMsg[]>('jarvis.chat', [])
-  const [tasks, setTasks] = useStored<Task[]>('jarvis.tasks', [])
-  const [notes, setNotes] = useStored<string>('jarvis.notes', '')
-  const [speakReplies, setSpeakReplies] = useStored<boolean>('jarvis.speakReplies', false)
+  const [profile, setProfile] = useSynced<Profile>('profile', { name: '', address: 'sir' })
+  const [messages, setMessages] = useSynced<ChatMsg[]>('chat', [])
+  const [tasks, setTasks] = useSynced<Task[]>('tasks', [])
+  const [notes, setNotes] = useSynced<string>('notes', '')
+  const [speakReplies, setSpeakReplies] = useSynced<boolean>('speakReplies', false)
 
   const [activity, setActivity] = useState<Activity[]>([])
   const [input, setInput] = useState('')
@@ -149,6 +126,7 @@ export default function Dashboard() {
   const [needsKey, setNeedsKey] = useState(VIA_PROXY && !hasAccessKey())
   const [streamChars, setStreamChars] = useState(0)
   const [listening, setListening] = useState(false)
+  const [sync, setSync] = useState<SyncState>('local')
 
   const historyRef = useRef<Msg[]>([])
   const introduced = useRef(false)
@@ -194,6 +172,7 @@ export default function Dashboard() {
       }
     })
     const off = onModelChange((id) => setModel(id))
+    const offSync = watchSync(setSync)
 
     if (usingBridge) {
       warm().catch((err: Error) => {
@@ -205,6 +184,7 @@ export default function Dashboard() {
     return () => {
       clearInterval(clock)
       off()
+      offSync()
     }
   }, [setPhase, log])
 
@@ -661,6 +641,14 @@ export default function Dashboard() {
               </dd>
               <dt>Access</dt>
               <dd>{VIA_PROXY ? 'Remote (key protected)' : 'This computer'}</dd>
+              <dt>Storage</dt>
+              <dd>
+                {sync === 'synced'
+                  ? 'On the host computer · synced'
+                  : sync === 'offline'
+                    ? 'Host unreachable · saved on this device'
+                    : 'This browser only'}
+              </dd>
             </dl>
             <div className="db-servers">
               {servers.length === 0 ? (
@@ -927,8 +915,9 @@ function Settings({
 
         <h3>Data</h3>
         <p className="db-hint">
-          Your chat history, tasks, notes and settings are stored in this browser only. Each device
-          keeps its own.
+          Your chat history, tasks, notes and profile are stored on the computer that runs JARVIS,
+          so your phone and other computers all see the same. Voice and model choices are per
+          device.
         </p>
       </div>
     </div>

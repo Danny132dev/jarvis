@@ -101,8 +101,12 @@ your desk view of JARVIS:
 - **Settings** (⚙): your name and how JARVIS addresses you, plus the voice:
   pick the system voice and fine-tune pace and pitch, with *Test voice*.
 
-Chat history, tasks, notes and settings stay in that browser's local storage,
-so each device keeps its own.
+Chat history, tasks, notes and your profile are stored **on the computer that
+runs JARVIS** (in `~/.jarvis/data`, or `JARVIS_DATA_DIR`), so your phone and
+other computers all see the same thing. Edits on one device show up on the
+others within a few seconds. Each browser also keeps a copy, so the page opens
+instantly and survives a brief disconnect. The Systems card shows whether you're
+synced with the host. Voice and model choices are per device.
 
 **About the voice.** JARVIS speaks in a calm, measured British RP voice tuned
 to the character. It is not a copy of any real actor's voice. For the best
@@ -110,10 +114,11 @@ result on a Mac, install *Daniel (Enhanced)* (System Settings → Accessibility 
 Spoken Content → System Voice → Manage Voices), or add an ElevenLabs key for a
 studio-grade British voice.
 
-## Use it from your phone and PC
+## Use it from your phone and other computers
 
-JARVIS runs on one computer (your Mac, say), and every other device opens it in
-a browser. Start it in remote mode:
+JARVIS runs on one computer, **the host** (your PC, say), which also stores all
+your data. Every other device opens it in a browser. Install it on the host
+only, then start it in remote mode:
 
 ```bash
 npm run start:remote
@@ -146,7 +151,36 @@ the full dashboard by typing, but not the mic. Both are fixed by
 3. Open `https://<your-mac>.<your-tailnet>.ts.net/dashboard#key=…` on any of
    your devices, from anywhere. It's https, so the mic and voice work too.
 
-The Mac has to be on, and JARVIS running, for other devices to reach it.
+The host has to be on, and JARVIS running, for other devices to reach it.
+
+### Start it automatically when the host turns on
+
+On the host, once:
+
+```bash
+npm run autostart
+```
+
+JARVIS starts in the background right away, and again every time you sign in:
+Windows (Startup folder), macOS (LaunchAgent) or Linux (systemd user service).
+`npm run autostart:remove` undoes it. Output goes to `.jarvis/jarvis.log`, and
+the links for your other devices are written to `.jarvis/links.txt`.
+
+It starts at **sign-in**, because it runs as you, on your Claude Code login.
+To have it come up as soon as the computer is switched on, with nobody at the
+keyboard, turn on automatic sign-in:
+
+- **Windows:** Settings → Accounts → Sign-in options: turn off *"For improved
+  security, only allow Windows Hello sign-in"*. Then run `netplwiz`, untick
+  *"Users must enter a user name and password"*, and enter your password once.
+  (Microsoft's free *Autologon* tool from Sysinternals does the same.)
+- **macOS:** System Settings → Users & Groups → *Automatically log in as*
+  (FileVault must be off).
+
+The first time it starts, Windows may ask whether Node.js can use the network.
+Allow it on **private** networks so your phone and Mac can connect. Your
+router can change the PC's address, so the Tailscale address (above) is the
+most reliable one to bookmark.
 
 ## How it works
 
@@ -303,6 +337,7 @@ Everything is optional in bridge mode. Frontend settings live in `.env.local`
 | `JARVIS_MODEL` | `claude-opus-5-5` | Default model (the dashboard can switch it live) |
 | `JARVIS_MODELS` | none | Extra model ids, comma-separated, to allow in the picker's switch |
 | `JARVIS_ACCESS_KEY` | none | Remote-mode access key; `npm run start:remote` generates one for you |
+| `JARVIS_DATA_DIR` | `~/.jarvis/data` | Where the host stores your dashboard data |
 | `JARVIS_EFFORT` | `medium` | Reasoning effort |
 | `JARVIS_ALLOW_WRITES` | off | `1` allows effectful tools (see below) |
 | `JARVIS_MCP_SERVERS` | all configured | Comma-separated `~/.claude.json` servers to pass on; empty passes none |

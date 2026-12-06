@@ -776,8 +776,66 @@ function corsFor(req) {
   if (origin) {
     headers['access-control-allow-origin'] = origin
     headers['access-control-allow-headers'] = 'content-type'
+    headers['access-control-allow-methods'] = 'GET, PUT, POST, OPTIONS'
   }
   return headers
+}
+
+/**
+ * Your data, kept on the machine that runs JARVIS.
+ *
+ * The dashboard's chat history, tasks, notes and profile live here rather than
+ * in each browser, so the computer that hosts JARVIS holds everything and your
+ * phone and other computers see the same thing. One JSON file per key, written
+ * atomically. A fixed list of keys, and a size cap, because this is reachable
+ * from every device that has the access key and should not turn into a general
+ * file store. JARVIS_DATA_DIR moves it (to a bigger drive, say).
+ */
+const DATA_DIR = resolvePath(process.env.JARVIS_DATA_DIR ?? join(homedir(), '.jarvis', 'data'))
+mkdirSync(DATA_DIR, { recursive: true })
+const STORE_KEYS = new Set(['profile', 'chat', 'tasks', 'notes', 'speakReplies'])
+const MAX_STORE_BYTES = 4 * 1024 * 1024
+const { readFile: readFileAsync, writeFile, rename } = await import('node:fs/promises')
+
+async function readStore() {
+  const out = {}
+  for (const key of STORE_KEYS) {
+    try {
+      out[key] = JSON.parse(await readFileAsync(join(DATA_DIR, `${key}.json`), 'utf8'))
+    } catch {
+      // Missing or unreadable: the dashboard keeps its own default.
+    }
+  }
+  return out
+}
+
+async function writeStore(key, value) {
+  const file = join(DATA_DIR, `${key}.json`)
+  const tmp = `${file}.${process.pid}.tmp`
+  await writeFile(tmp, JSON.stringify(value), 'utf8')
+  await rename(tmp, file)
+}
+
+function readJsonBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (c) => {
+      size += c.length
+      if (size > limit) {
+        reject(new Error('too large'))
+        req.destroy()
+      } else chunks.push(c)
+    })
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        reject(new Error('not json'))
+      }
+    })
+    req.on('error', reject)
+  })
 }
 
 // One HTTP server for both the speech proxy and the WebSocket upgrade.
@@ -821,6 +879,35 @@ const handleRequest = async (req, res) => {
     return res.end(
       JSON.stringify({ ok: true, tts: eleven, stt: eleven, model: MODEL, models: MODEL_CHOICES }),
     )
+  }
+
+  if (req.method === 'GET' && req.url === '/store') {
+    res.writeHead(200, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' })
+    return res.end(JSON.stringify(await readStore()))
+  }
+
+  if (req.method === 'PUT' && req.url?.startsWith('/store/')) {
+    const key = req.url.slice('/store/'.length)
+    if (!STORE_KEYS.has(key)) {
+      res.writeHead(404, cors)
+      return res.end('unknown key')
+    }
+    // A JSON content type forces a CORS preflight, so a page on another site
+    // cannot write here with a simple form post.
+    if (!(req.headers['content-type'] ?? '').startsWith('application/json')) {
+      res.writeHead(415, cors)
+      return res.end('json only')
+    }
+    let value
+    try {
+      value = await readJsonBody(req, MAX_STORE_BYTES)
+    } catch (err) {
+      res.writeHead(err.message === 'too large' ? 413 : 400, cors)
+      return res.end(err.message)
+    }
+    await writeStore(key, value)
+    res.writeHead(204, cors)
+    return res.end()
   }
 
   // Serve local image files to the page. Screenshots and generated art land on
@@ -1173,6 +1260,7 @@ console.log(
 )
 console.log(`[jarvis] model ${MODEL} · effort ${EFFORT} · switchable to ${MODEL_CHOICES.length} models`)
 if (ACCESS_KEY) console.log('[jarvis] remote access ON — proxied requests need the access key')
+console.log(`[jarvis] your dashboard data is stored in ${DATA_DIR}`)
 console.log(
   `[jarvis] MCP servers from config: ${Object.keys(MCP_SERVERS).join(', ') || 'none'}` +
     (ACCOUNT_CONNECTORS ? ' · account connectors ON' : ' · account connectors off'),

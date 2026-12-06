@@ -11,6 +11,8 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "start:remote": "node scripts/start.mjs --remote",
+    "autostart": "node scripts/autostart.mjs",
+    "autostart:remove": "node scripts/autostart.mjs --remove",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
